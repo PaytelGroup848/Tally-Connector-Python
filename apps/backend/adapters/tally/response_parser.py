@@ -50,6 +50,15 @@ def find_first_text(elem: ET.Element | None, *paths: str, default: str = "") -> 
             return found.text.strip()
     return default
 
+
+def _extract_user_description(node: ET.Element | None) -> str:
+    """Extracts Tally <BASICUSERDESCRIPTION.LIST> lines joined by newline."""
+    if node is None:
+        return ""
+    elems = node.findall("BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION") or node.findall("BASICUSERDESCRIPTION")
+    lines = [el.text.strip() for el in elems if el is not None and el.text and el.text.strip()]
+    return "\n".join(lines)
+
 def extract_hsn_code(elem: ET.Element | None) -> str:
     """Extracts HSN/SAC code from an Element (StockItem or StockGroup) across standard Tally GST/HSN nodes."""
     if elem is None:
@@ -960,13 +969,16 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
                         **bank_info
                     })
 
+                l_desc_val = _extract_user_description(l_entry)
+
                 parsed_ledger_entries.append({
                     "ledgerName": l_entry_name,
                     "amount": entry_amt,
                     "isDeemedPositive": (l_deemed_elem.text.strip().lower() == "yes") if l_deemed_elem is not None and l_deemed_elem.text else False,
                     "isPartyLedger": (l_party_elem.text.strip().lower() == "yes") if l_party_elem is not None and l_party_elem.text else False,
                     "billAllocations": entry_bills,
-                    "bankAllocations": entry_bank
+                    "bankAllocations": entry_bank,
+                    "description": l_desc_val,
                 })
 
             if not party_val and first_entry_name:
@@ -1033,6 +1045,8 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
                 i_batch_elem = find_first(inv, ".//BATCHNAME", "BATCHNAME", ".//BATCHALLOCATIONS.LIST/BATCHNAME")
                 batch_val = i_batch_elem.text.strip() if i_batch_elem is not None and i_batch_elem.text else ""
 
+                desc_val = _extract_user_description(inv)
+
                 parsed_qty_final = int(qty_num) if qty_num.is_integer() else round(qty_num, 4)
 
                 parsed_inventory_entries.append({
@@ -1046,7 +1060,8 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
                     "amount": i_amt_val,
                     "godown": godown_val,
                     "discount": disc_val,
-                    "batch": batch_val
+                    "batch": batch_val,
+                    "description": desc_val,
                 })
 
             amt_elem = find_first(elem, "AMOUNT", "CLOSINGBALANCE")

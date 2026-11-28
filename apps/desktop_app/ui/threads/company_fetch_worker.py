@@ -1,3 +1,4 @@
+
 import logging
 import xml.etree.ElementTree as ET
 from typing import Optional, List, Dict, Any, Tuple
@@ -27,15 +28,15 @@ def fetch_real_tally_companies(settings=None, return_port: bool = False) -> tupl
     if t_host.lower() == "localhost":
         t_host = "127.0.0.1"
 
-    auto_connect = bool(cfg.get("auto_connect", True))
-    from shared.connection_config import resolve_active_tally_port
-    _, active_resolved_port = resolve_active_tally_port()
+    auto_connect = bool(cfg.get("auto_connect", False))
 
-    # On shared servers with multiple Tally instances, if auto_connect is disabled,
-    # strictly query only the configured port to prevent hijacking another user's Tally.
+    # Strict Manual Mode (default): query ONLY the user's configured port.
+    # Auto Mode (when AUTO checkbox is enabled): dynamically discover and scan candidate ports.
     if not auto_connect:
         candidate_ports = [configured_port]
     else:
+        from shared.connection_config import resolve_active_tally_port
+        _, active_resolved_port = resolve_active_tally_port(force_auto=True)
         candidate_ports = [active_resolved_port, configured_port, 9047, 9025, 9000, 9001, 9002, 9003, 9004]
         # Deduplicate while preserving order
         seen = set()
@@ -89,18 +90,19 @@ def fetch_real_tally_companies(settings=None, return_port: bool = False) -> tupl
         except Exception as exc:
             logger.debug(f"Direct probe failed on port {p}: {exc}")
 
-    # 2. Try local extractor service if running (development mode)
-    try:
-        host = getattr(settings, "host", "127.0.0.1")
-        res = httpx.get(f"http://{host}:8002/extract/companies", timeout=1.0)
-        if res.status_code == 200 and res.json().get("companies"):
-            comps = [
-                {"name": c.get("name"), "path": c.get("path", "C:\\TallyPrime\\Data"), "guid": c.get("guid", "")}
-                for c in res.json()["companies"]
-            ]
-            return (comps, True, configured_port) if return_port else (comps, True)
-    except Exception:
-        pass
+    # 2. Try local extractor service if running (development / auto mode only)
+    if auto_connect:
+        try:
+            host = getattr(settings, "host", "127.0.0.1")
+            res = httpx.get(f"http://{host}:8002/extract/companies", timeout=1.0)
+            if res.status_code == 200 and res.json().get("companies"):
+                comps = [
+                    {"name": c.get("name"), "path": c.get("path", "C:\\TallyPrime\\Data"), "guid": c.get("guid", "")}
+                    for c in res.json()["companies"]
+                ]
+                return (comps, True, configured_port) if return_port else (comps, True)
+        except Exception:
+            pass
 
     return ([], False, configured_port) if return_port else ([], False)
 

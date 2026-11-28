@@ -419,6 +419,25 @@ def format_to_tally_date(date_str: Optional[str]) -> str:
 
 
 
+def _get_machine_guid_device_id() -> Optional[str]:
+    """Derives a deterministic UUID from Windows MachineGuid so reinstalls keep the same deviceId."""
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Cryptography",
+            0,
+            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
+        ) as key:
+            machine_guid, _ = winreg.QueryValueEx(key, "MachineGuid")
+            clean_guid = str(machine_guid or "").strip().lower()
+            if clean_guid:
+                return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"ctrlbooks.device.{clean_guid}"))
+    except Exception:
+        pass
+    return None
+
+
 def get_or_create_device_id() -> str:
 
     """Returns persistent unique hardware device identifier."""
@@ -451,7 +470,7 @@ def get_or_create_device_id() -> str:
 
 
 
-    new_device_id = str(uuid.uuid4())
+    new_device_id = _get_machine_guid_device_id() or str(uuid.uuid4())
 
     try:
 

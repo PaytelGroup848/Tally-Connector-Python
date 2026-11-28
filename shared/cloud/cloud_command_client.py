@@ -189,7 +189,7 @@ class CloudCommandClient:
         target_host, target_port = resolve_active_tally_port(preferred_port=port, preferred_host=host)
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(1.0)
+            sock.settimeout(2.0)
             res = sock.connect_ex((target_host, target_port))
             sock.close()
             return res == 0
@@ -204,6 +204,11 @@ class CloudCommandClient:
         if tally_connected is None:
             tally_connected = self.is_tally_online()
 
+        import os
+        import platform
+        device_id = getattr(self.auth, "device_id", None) or self._device_id
+        device_name = os.getenv("COMPUTERNAME", platform.node()) or "Desktop-Connector"
+
         url = f"{self.base_url}/heartbeat"
         headers = {
             "Authorization": f"Bearer {self.access_token}",
@@ -213,18 +218,20 @@ class CloudCommandClient:
             "tallyConnected": bool(tally_connected),
             "status": "ONLINE",
             "connectorVersion": get_settings().app_version,
+            "deviceId": device_id,
+            "deviceName": device_name,
         }
 
         try:
             client = self._get_client(10.0)
-            res = client.post(url, json=payload, headers=headers)
+            res = client.post(url, json=payload, headers=headers, timeout=10.0)
             data = res.json() if res.text else {}
 
             if res.status_code == 401 and self.refresh_token_val:
                 refreshed, _ = self.refresh_token()
                 if refreshed and self.access_token:
                     headers["Authorization"] = f"Bearer {self.access_token}"
-                    res = client.post(url, json=payload, headers=headers)
+                    res = client.post(url, json=payload, headers=headers, timeout=10.0)
                     data = res.json() if res.text else {}
 
             if res.status_code == 200 or data.get("success") is True:
@@ -232,8 +239,9 @@ class CloudCommandClient:
                 return True, data.get("message", "Heartbeat recorded"), resp_data
             else:
                 err_msg = self._extract_error_message(res, data, "Failed to send heartbeat")
+                logger.warning(f"Heartbeat rejected by cloud (HTTP {res.status_code}): {err_msg}")
                 return False, err_msg, {}
         except Exception as exc:
-            logger.debug(f"Heartbeat call warning (non-fatal): {exc}")
+            logger.warning(f"Heartbeat send failed (non-fatal): {exc}")
             return False, str(exc), {}
 

@@ -58,7 +58,17 @@ def test_03_date_change_resets_voucher_alter_id():
 
 
 def test_04_sync_date_dialog_presets(qapp):
+    from PySide6.QtCore import QDate
     from apps.desktop_app.ui.widgets.sync_date_dialog import SyncDateDialog
+
+    # Default when no initial dates are provided must be the current Indian Financial Year
+    today = QDate.currentDate()
+    curr_fy_start = today.year() if today.month() >= 4 else today.year() - 1
+    dlg_default = SyncDateDialog("Fresh Enterprise")
+    def_from, def_to, def_fy = dlg_default.get_dates()
+    assert def_from == f"{curr_fy_start}-04-01"
+    assert def_to == f"{curr_fy_start + 1}-03-31"
+    assert def_fy == f"FY {curr_fy_start}-{curr_fy_start + 1}"
 
     dlg = SyncDateDialog("Nikhil Trader", initial_from_date="2024-04-01", initial_to_date="2025-03-31")
     f_str, t_str, fy = dlg.get_dates()
@@ -66,12 +76,12 @@ def test_04_sync_date_dialog_presets(qapp):
     assert t_str == "2025-03-31"
     assert fy == "FY 2024-2025"
 
-    # Switch preset to FY 2025-2026
+    # Switch preset to index 0 (Current FY)
     dlg.combo_presets.setCurrentIndex(0)
     f_str2, t_str2, fy2 = dlg.get_dates()
-    assert f_str2 == "2025-04-01"
-    assert t_str2 == "2026-03-31"
-    assert fy2 == "FY 2025-2026"
+    assert f_str2 == f"{curr_fy_start}-04-01"
+    assert t_str2 == f"{curr_fy_start + 1}-03-31"
+    assert fy2 == f"FY {curr_fy_start}-{curr_fy_start + 1}"
 
 
 def test_05_voucher_syncer_uses_saved_dates_in_xml(monkeypatch):

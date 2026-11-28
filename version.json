@@ -1,11 +1,11 @@
 {
-  "version": "1.0.3",
-  "latestVersion": "1.0.3",
-  "latest_version": "1.0.3",
-  "minVersion": "1.0.3",
-  "releaseNotes": "CtrlBooks Release v1.0.3 - Fixed UnboundLocalError during date-range change full sync, plus improved sync speed and polished UI dialogs and toasts.",
-  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.3.exe",
-  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.3.exe",
-  "sha256": "c1c88a3419e3f194f0105a4c9b0d305f80c8bf83e1e7782b591ed3f4c5600311",
+  "version": "1.0.4",
+  "latestVersion": "1.0.4",
+  "latest_version": "1.0.4",
+  "minVersion": "1.0.4",
+  "releaseNotes": "CtrlBooks Release v1.0.4 - Subscription plan gate before sync, dedicated background heartbeat, stable hardware deviceId, Logout/Re-login command worker recovery, Default Manual Tally port mode, current FY sync date default, and Tally item/ledger description sync.",
+  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.4.exe",
+  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.4.exe",
+  "sha256": "e0c2699ce0cd177f2bf06b8a91317ffec2a5f1b831fe9d4bdb37d62d32c89348",
   "mandatory": false
 }

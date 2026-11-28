@@ -44,8 +44,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "tally_host": "127.0.0.1",
     "tally_port": 9000,
     "sync_interval_minutes": "1 min",
-    "auto_connect": True,
+    "auto_connect": False,
     "start_with_windows": True,
+    "manual_port_default_migrated": True,
 }
 
 def parse_interval_to_ms(interval_val: Any) -> int:
@@ -99,6 +100,16 @@ def load_connection_config() -> Dict[str, Any]:
                 data = json.load(f)
                 if isinstance(data, dict):
                     config.update(data)
+                    # One-time migration: switch legacy auto_connect=True configs to Manual default
+                    # while preserving saved host, port, and sync interval.
+                    if not data.get("manual_port_default_migrated", False):
+                        config["auto_connect"] = False
+                        config["manual_port_default_migrated"] = True
+                        try:
+                            with open(CONFIG_FILE, "w", encoding="utf-8") as fw:
+                                json.dump(config, fw, indent=2)
+                        except Exception:
+                            pass
         except Exception as exc:
             logger.warning(f"Failed to read {CONFIG_FILE}: {exc}")
 
@@ -146,6 +157,8 @@ def save_connection_config(
 
     if start_with_windows is not None:
         cfg["start_with_windows"] = bool(start_with_windows)
+
+    cfg["manual_port_default_migrated"] = True
 
     try:
         CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -277,27 +290,27 @@ def is_socket_open(host: str = "127.0.0.1", port: int = 9000, timeout: float = 0
 def resolve_active_tally_port(
     preferred_port: Optional[Any] = None,
     preferred_host: Optional[str] = None,
+    force_auto: bool = False,
 ) -> Tuple[str, int]:
     """
-    Dynamically and reliably resolves the active Tally Prime host and HTTP/XML port.
-    Never uses hardcoded ports.
+    Resolves the Tally Prime host and HTTP/XML port.
     
-    Candidate ports are discovered completely dynamically from:
-    1. Caller's requested preferred_port (from command payload or UI input)
-    2. User's saved connection configuration (connection_config.json)
-    3. Active Tally Prime installation's ServerPort from tally.ini
-    4. Listening TCP sockets opened by genuine running tally.exe / tallyprime.exe processes
-    
-    Guarantees:
-    - Never selects Tally License Server / Gateway Server (Port 9999 or any HTML response)
-    - Prioritizes port that has open companies
-    - Falls back safely to verified Tally XML port or user's configured port
+    - Manual Mode (default, auto_connect=False and force_auto=False):
+      Strictly honors preferred_port or the user's saved connection_config.json port
+      without scanning processes, tally.ini, or switching ports automatically.
+    - Auto Mode (auto_connect=True or force_auto=True):
+      Dynamically discovers active Tally Prime ports from:
+      1. Caller's requested preferred_port (from command payload or UI input)
+      2. User's saved connection configuration (connection_config.json)
+      3. Active Tally Prime installation's ServerPort from tally.ini
+      4. Listening TCP sockets opened by genuine running tally.exe / tallyprime.exe processes
     """
     cfg = load_connection_config()
     cfg_host = (preferred_host or cfg.get("tally_host") or "127.0.0.1").strip()
     if cfg_host.lower() == "localhost":
         cfg_host = "127.0.0.1"
 
+    auto_connect = bool(cfg.get("auto_connect", False))
     candidates: List[int] = []
 
     # 1. Preferred port from caller (if valid)
@@ -321,6 +334,11 @@ def resolve_active_tally_port(
                     candidates.append(cp)
         except (ValueError, TypeError):
             pass
+
+    # Strict Manual Mode: return user's explicit/saved port immediately without auto-scanning
+    if not auto_connect and not force_auto:
+        manual_port = candidates[0] if candidates else (cfg_port or 9000)
+        return cfg_host, manual_port
 
     # 3. Dynamic discovery from running Tally processes and tally.ini
     try:

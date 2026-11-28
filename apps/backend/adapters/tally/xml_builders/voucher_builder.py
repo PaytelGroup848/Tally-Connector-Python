@@ -40,6 +40,78 @@ def _parse_float(value: Any, default: float = 0.0) -> float:
             return default
     return default
 
+def _extract_user_description_lines(entry: Any, item_or_ledger_name: str = "") -> list[str]:
+    """Extracts Tally BasicUserDescription lines from item or ledger dicts."""
+    if not isinstance(entry, dict):
+        return []
+
+    desc_keys = (
+        "description", "itemDescription", "item_description",
+        "userDescription", "user_description",
+        "additionalDescription", "additional_description",
+        "basicUserDescription", "basic_user_description",
+        "ledgerDescription", "ledger_description",
+    )
+
+    raw_val: Any = None
+    for k in desc_keys:
+        val = entry.get(k)
+        if isinstance(val, list) and any(_clean_str(x) for x in val):
+            raw_val = val
+            break
+        if isinstance(val, str) and _clean_str(val):
+            raw_val = val
+            break
+
+    if raw_val is None and isinstance(entry.get("raw"), dict):
+        raw_sub = entry["raw"]
+        for k in desc_keys:
+            val = raw_sub.get(k)
+            if isinstance(val, list) and any(_clean_str(x) for x in val):
+                raw_val = val
+                break
+            if isinstance(val, str) and _clean_str(val):
+                raw_val = val
+                break
+
+    if raw_val is None:
+        return []
+
+    if isinstance(raw_val, list):
+        lines = [_clean_str(x) for x in raw_val if _clean_str(x)]
+    else:
+        text = str(raw_val).replace("\r\n", "\n").replace("\r", "\n")
+        lines = [ln.strip() for ln in text.split("\n") if ln.strip() and ln.strip().lower() not in ("none", "null", "undefined")]
+
+    if not lines:
+        return []
+
+    # If the item/ledger has no explicit name key and used `description` as its name fallback, avoid duplicating it.
+    explicit_name_keys = (
+        "stockItemName", "stock_item_name", "stock_item", "stockItem",
+        "itemName", "item_name", "item", "name", "productName", "product_name", "product", "title",
+        "ledgerName", "ledger_name", "partyName", "party_name", "ledger", "party",
+    )
+    has_explicit_name = any(
+        bool(_clean_str(entry.get(k))) if not isinstance(entry.get(k), dict) else bool(entry.get(k))
+        for k in explicit_name_keys
+    )
+    if not has_explicit_name and item_or_ledger_name and "\n".join(lines).strip() == item_or_ledger_name.strip():
+        return []
+
+    return lines
+
+
+def _build_user_description_xml(entry: Any, item_or_ledger_name: str = "", indent: str = "                    ") -> str:
+    """Builds Tally's <BASICUSERDESCRIPTION.LIST TYPE='String'> XML block if description exists."""
+    lines = _extract_user_description_lines(entry, item_or_ledger_name)
+    if not lines:
+        return ""
+    child_indent = indent + "    "
+    inner = "".join(f"\n{child_indent}<BASICUSERDESCRIPTION>{escape_xml(ln)}</BASICUSERDESCRIPTION>" for ln in lines)
+    return f'\n{indent}<BASICUSERDESCRIPTION.LIST TYPE="String">{inner}\n{indent}</BASICUSERDESCRIPTION.LIST>'
+
+
 def _extract_item_name(item: Any) -> str:
     """Extracts stock item name across all common web/JSON naming variations."""
     if not item:
@@ -1043,9 +1115,10 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
             qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
             godown = _clean_str(item.get("godown") or item.get("godown_name") or voucher_data.get("godown") or voucher_data.get("godown_name")) or "Main Location"
             batch = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batch_no")) or "Primary Batch"
+            desc_tag = _build_user_description_xml(item, i_name)
 
             ps_entries_xml.append(f""" <INVENTORYENTRIES.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
                     <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
                     <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
                     <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
@@ -1172,9 +1245,10 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
             rate_str = f"{i_rate:.2f}/{i_unit}" if i_unit else f"{i_rate:.2f}"
             g_name = _clean_str(item.get("source_godown") or item.get("sourceGodown") or item.get("godown") or item.get("godownName") or item.get("godown_name") or src_godown_default) or "Main Location"
             b_name = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batchName") or item.get("batch_no") or item.get("batchNo")) or "Primary Batch"
+            desc_tag = _build_user_description_xml(item, i_name)
 
             sj_entries_xml.append(f"""<INVENTORYENTRIESOUT.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
                     <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
                     <RATE>{escape_xml(rate_str)}</RATE>
                     <AMOUNT>{amt:.2f}</AMOUNT>
@@ -1204,9 +1278,10 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
             rate_str = f"{i_rate:.2f}/{i_unit}" if i_unit else f"{i_rate:.2f}"
             g_name = _clean_str(item.get("destination_godown") or item.get("destinationGodown") or item.get("godown") or item.get("godownName") or item.get("godown_name") or dest_godown_default) or "Main Location"
             b_name = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batchName") or item.get("batch_no") or item.get("batchNo")) or "Primary Batch"
+            desc_tag = _build_user_description_xml(item, i_name)
 
             sj_entries_xml.append(f"""<INVENTORYENTRIESIN.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
                     <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
                     <RATE>{escape_xml(rate_str)}</RATE>
                     <AMOUNT>-{amt:.2f}</AMOUNT>
@@ -1456,6 +1531,7 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
 
             discount_tag = f"\n  <DISCOUNT>{disc_pct:g}%</DISCOUNT>" if disc_pct > 0 else ""
             hsn_tag = f"\n <GSTHSNNAME>{escape_xml(i_hsn)}</GSTHSNNAME>" if i_hsn else ""
+            desc_tag = _build_user_description_xml(item, i_name)
 
             accounting_alloc_tag = f"""
                         <ACCOUNTINGALLOCATIONS.LIST>
@@ -1465,7 +1541,7 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                         </ACCOUNTINGALLOCATIONS.LIST>"""
 
             inventory_entries_xml.append(f""" <INVENTORYENTRIES.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
                     <ISDEEMEDPOSITIVE>{item_deemed_positive}</ISDEEMEDPOSITIVE>{hsn_tag}
                     <RATE>{escape_xml(rate_str)}</RATE>
                     <AMOUNT>{item_amount:.2f}</AMOUNT>
@@ -1603,9 +1679,10 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 has_credit_leg = True
             is_deemed_pos = "Yes" if is_debit else "No"
             tally_amt = -abs(amt) if is_debit else abs(amt)
+            ledger_desc_tag = _build_user_description_xml(entry, l_name)
 
             ledger_entries_xml.append(f"""<ALLLEDGERENTRIES.LIST>
-                    <LEDGERNAME>{l_name}</LEDGERNAME>
+                    <LEDGERNAME>{l_name}</LEDGERNAME>{ledger_desc_tag}
                     <ISDEEMEDPOSITIVE>{is_deemed_pos}</ISDEEMEDPOSITIVE>
                     <AMOUNT>{tally_amt:.2f}</AMOUNT>
                 </ALLLEDGERENTRIES.LIST>""")

@@ -45,7 +45,7 @@ class SyncDateDialog(QDialog):
             }
         """)
 
-        self.init_ui(initial_from_date, initial_to_date)
+        self.init_ui(initial_from_date, initial_to_date)                                                                                                                                                                         
 
     def init_ui(self, initial_from: Optional[str], initial_to: Optional[str]):
         layout = QVBoxLayout(self)
@@ -74,14 +74,24 @@ class SyncDateDialog(QDialog):
         layout.addWidget(lbl_preset)
 
         self.combo_presets = QComboBox()
-        self.combo_presets.addItems([
-            "FY 2025-2026 (01-Apr-2025 to 31-Mar-2026)",
-            "FY 2024-2025 (01-Apr-2024 to 31-Mar-2025)",
-            "FY 2023-2024 (01-Apr-2023 to 31-Mar-2024)",
-            "FY 2022-2023 (01-Apr-2022 to 31-Mar-2023)",
+        curr_fy_start = self._get_current_fy_start_year()
+        self._fy_presets = [
+            (
+                QDate(yr, 4, 1),
+                QDate(yr + 1, 3, 31),
+                f"FY {yr}-{yr + 1}",
+                f"FY {yr}-{yr + 1} (01-Apr-{yr} to 31-Mar-{yr + 1})",
+            )
+            for yr in range(curr_fy_start, curr_fy_start - 5, -1)
+        ]
+        self._all_records_idx = len(self._fy_presets)
+        self._custom_idx = self._all_records_idx + 1
+
+        preset_labels = [p[3] for p in self._fy_presets] + [
             "All Records (Complete Data)",
             "Custom Date Range",
-        ])
+        ]
+        self.combo_presets.addItems(preset_labels)
         self.combo_presets.setFixedHeight(36)
         self.combo_presets.setStyleSheet(
             get_dropdown_stylesheet("QComboBox", font_size=12, font_weight="600", bg_color="#F8FAFC")
@@ -214,15 +224,21 @@ class SyncDateDialog(QDialog):
                         break
                 if not matched:
                     # Select Custom
-                    self.combo_presets.setCurrentIndex(5)
+                    self.combo_presets.setCurrentIndex(self._custom_idx)
             else:
-                # Default to FY 2024-2025
-                self.combo_presets.setCurrentIndex(1)
-                p_from, p_to, _ = self._get_preset_dates(1)
+                # Default to current Financial Year (index 0)
+                self.combo_presets.setCurrentIndex(0)
+                p_from, p_to, _ = self._get_preset_dates(0)
                 self.date_from.setDate(p_from)
                 self.date_to.setDate(p_to)
         finally:
             self._block_signals = False
+
+    @staticmethod
+    def _get_current_fy_start_year() -> int:
+        """Returns the starting year of the current Indian Financial Year (Apr 1 - Mar 31)."""
+        today = QDate.currentDate()
+        return today.year() if today.month() >= 4 else today.year() - 1
 
     def _parse_qdate(self, s: str) -> QDate:
         clean = str(s).strip()
@@ -233,15 +249,10 @@ class SyncDateDialog(QDialog):
         return QDate.currentDate()
 
     def _get_preset_dates(self, idx: int) -> Tuple[QDate, QDate, str]:
-        if idx == 0:  # FY 2025-26
-            return QDate(2025, 4, 1), QDate(2026, 3, 31), "FY 2025-2026"
-        elif idx == 1:  # FY 2024-25
-            return QDate(2024, 4, 1), QDate(2025, 3, 31), "FY 2024-2025"
-        elif idx == 2:  # FY 2023-24
-            return QDate(2023, 4, 1), QDate(2024, 3, 31), "FY 2023-2024"
-        elif idx == 3:  # FY 2022-23
-            return QDate(2022, 4, 1), QDate(2023, 3, 31), "FY 2022-2023"
-        elif idx == 4:  # All Records
+        if 0 <= idx < len(self._fy_presets):
+            p_from, p_to, label, _ = self._fy_presets[idx]
+            return p_from, p_to, label
+        elif idx == self._all_records_idx:  # All Records
             return QDate(2000, 1, 1), QDate(2099, 12, 31), "All Records"
         else:
             return self.date_from.date(), self.date_to.date(), "Custom"
@@ -249,7 +260,7 @@ class SyncDateDialog(QDialog):
     def _on_preset_changed(self, idx: int):
         if self._block_signals:
             return
-        if idx == 5:  # Custom
+        if idx == self._custom_idx:  # Custom
             return
         p_from, p_to, _ = self._get_preset_dates(idx)
         self._block_signals = True
@@ -264,12 +275,12 @@ class SyncDateDialog(QDialog):
             return
         # If dates don't match selected preset, switch preset to Custom
         curr_idx = self.combo_presets.currentIndex()
-        if curr_idx != 5:
+        if curr_idx != self._custom_idx:
             p_from, p_to, _ = self._get_preset_dates(curr_idx)
             if self.date_from.date() != p_from or self.date_to.date() != p_to:
                 self._block_signals = True
                 try:
-                    self.combo_presets.setCurrentIndex(5)  # Custom
+                    self.combo_presets.setCurrentIndex(self._custom_idx)  # Custom
                 finally:
                     self._block_signals = False
 
@@ -278,7 +289,7 @@ class SyncDateDialog(QDialog):
         f_str = self.date_from.date().toString("yyyy-MM-dd")
         t_str = self.date_to.date().toString("yyyy-MM-dd")
         preset_idx = self.combo_presets.currentIndex()
-        if preset_idx < 5:
+        if preset_idx < self._custom_idx:
             _, _, fy_label = self._get_preset_dates(preset_idx)
         else:
             fy_label = f"{f_str} to {t_str}"

@@ -88,6 +88,122 @@ class TestVoucherInventoryEntriesParsing(unittest.TestCase):
         self.assertEqual(entry["rate"], 826.0)
         self.assertEqual(entry["amount"], 8260.0)
         self.assertEqual(entry["godown"], "Main Location")
+        self.assertEqual(entry["description"], "")
+
+    def test_parse_voucher_with_item_and_ledger_descriptions(self):
+        xml_content = """<ENVELOPE>
+            <BODY>
+                <DATA>
+                    <TALLYMESSAGE>
+                        <VOUCHER VCHTYPE="Sales" ACTION="Create">
+                            <DATE>20261128</DATE>
+                            <VOUCHERNUMBER>INV-DESC-1</VOUCHERNUMBER>
+                            <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+                            <PARTYLEDGERNAME>Customer A</PARTYLEDGERNAME>
+                            <NARRATION>Voucher bottom narration</NARRATION>
+                            <ALLLEDGERENTRIES.LIST>
+                                <LEDGERNAME>Customer A</LEDGERNAME>
+                                <AMOUNT>-4935.00</AMOUNT>
+                                <BASICUSERDESCRIPTION.LIST TYPE="String">
+                                    <BASICUSERDESCRIPTION>Ledger note 1</BASICUSERDESCRIPTION>
+                                </BASICUSERDESCRIPTION.LIST>
+                            </ALLLEDGERENTRIES.LIST>
+                            <ALLINVENTORYENTRIES.LIST>
+                                <STOCKITEMNAME>Wild Stone 150ml</STOCKITEMNAME>
+                                <BASICUSERDESCRIPTION.LIST TYPE="String">
+                                    <BASICUSERDESCRIPTION>kjmjjjjjjjjjj</BASICUSERDESCRIPTION>
+                                    <BASICUSERDESCRIPTION>Second line detail</BASICUSERDESCRIPTION>
+                                </BASICUSERDESCRIPTION.LIST>
+                                <RATE>141.00/Pcs</RATE>
+                                <AMOUNT>4935.00</AMOUNT>
+                                <BILLEDQTY>35 Pcs</BILLEDQTY>
+                                <ACTUALQTY>35 Pcs</ACTUALQTY>
+                            </ALLINVENTORYENTRIES.LIST>
+                        </VOUCHER>
+                    </TALLYMESSAGE>
+                </DATA>
+            </BODY>
+        </ENVELOPE>"""
+
+        vouchers = parse_metadata_response(xml_content, tag_name="Voucher")
+        self.assertEqual(len(vouchers), 1)
+        v = vouchers[0]
+        self.assertEqual(v["narration"], "Voucher bottom narration")
+        self.assertEqual(v["ledgerEntries"][0]["description"], "Ledger note 1")
+        self.assertEqual(v["inventoryEntries"][0]["itemName"], "Wild Stone 150ml")
+        self.assertEqual(v["inventoryEntries"][0]["description"], "kjmjjjjjjjjjj\nSecond line detail")
+
+    def test_build_voucher_xml_includes_item_and_ledger_user_descriptions(self):
+        from xml.etree import ElementTree as ET
+        from apps.backend.adapters.tally.xml_builders.voucher_builder import build_voucher_import_xml
+
+        # 1. Item Invoice with item description (keeping narration separate)
+        xml_sales = build_voucher_import_xml({
+            "voucher_type": "Sales",
+            "company_name": "Test Co",
+            "party_ledger": "Customer A",
+            "date": "2026-11-28",
+            "narration": "Keep narration intact",
+            "items": [
+                {
+                    "itemName": "Wild Stone 150ml",
+                    "quantity": 35,
+                    "rate": 141,
+                    "units": "Pcs",
+                    "godown": "delhi",
+                    "hsnCode": "1254",
+                    "description": "kjmjjjjjjjjjj\nBatch fresh stock",
+                }
+            ],
+        })
+        root = ET.fromstring(xml_sales)
+        self.assertEqual(root.findtext(".//NARRATION"), "Keep narration intact")
+        inv = root.find(".//INVENTORYENTRIES.LIST")
+        self.assertIsNotNone(inv)
+        self.assertEqual(inv.findtext("STOCKITEMNAME"), "Wild Stone 150ml")
+        desc_nodes = inv.findall("BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION")
+        self.assertEqual([d.text for d in desc_nodes], ["kjmjjjjjjjjjj", "Batch fresh stock"])
+
+        # 2. Legacy item dict with only `description` (used as item name fallback) must NOT duplicate description
+        xml_legacy = build_voucher_import_xml({
+            "voucher_type": "Sales",
+            "company_name": "Test Co",
+            "party_ledger": "Customer A",
+            "date": "2026-11-28",
+            "items": [{"description": "Fallback Item Only", "quantity": 1, "rate": 100}],
+        })
+        root_legacy = ET.fromstring(xml_legacy)
+        inv_legacy = root_legacy.find(".//INVENTORYENTRIES.LIST")
+        self.assertEqual(inv_legacy.findtext("STOCKITEMNAME"), "Fallback Item Only")
+        self.assertEqual(inv_legacy.findall("BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION"), [])
+
+        # 3. Journal voucher ledger particulars with description
+        xml_journal = build_voucher_import_xml({
+            "voucher_type": "Journal",
+            "company_name": "Test Co",
+            "party_ledger": "Party X",
+            "date": "2026-11-28",
+            "particulars": [
+                {"ledgerName": "Party X", "isDebit": True, "amount": 500, "description": "Debit ledger desc"},
+                {"ledgerName": "Expenses", "isDebit": False, "amount": 500, "description": "Credit ledger desc"},
+            ],
+        })
+        root_j = ET.fromstring(xml_journal)
+        ledgers = root_j.findall(".//ALLLEDGERENTRIES.LIST")
+        self.assertEqual(ledgers[0].findtext("BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION"), "Debit ledger desc")
+        self.assertEqual(ledgers[1].findtext("BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION"), "Credit ledger desc")
+
+        # 4. Stock Journal item description in OUT and IN
+        xml_sj = build_voucher_import_xml({
+            "voucher_type": "Stock Journal",
+            "company_name": "Test Co",
+            "date": "2026-11-28",
+            "source_items": [{"itemName": "Raw Material", "quantity": 2, "rate": 50, "description": "Out desc"}],
+            "destination_items": [{"itemName": "Finished Good", "quantity": 1, "rate": 100, "description": "In desc"}],
+        })
+        root_sj = ET.fromstring(xml_sj)
+        self.assertEqual(root_sj.findtext(".//INVENTORYENTRIESOUT.LIST/BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION"), "Out desc")
+        self.assertEqual(root_sj.findtext(".//INVENTORYENTRIESIN.LIST/BASICUSERDESCRIPTION.LIST/BASICUSERDESCRIPTION"), "In desc")
 
 
 if __name__ == "__main__":

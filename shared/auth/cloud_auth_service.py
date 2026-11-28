@@ -1,6 +1,7 @@
 import httpx
 import uuid
 import json
+import threading
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 from datetime import datetime, timezone
@@ -32,6 +33,10 @@ class CloudAuthService:
         self.current_user: Dict[str, Any] = {}
         self._limits = httpx.Limits(max_keepalive_connections=20, max_connections=50, keepalive_expiry=30.0)
         self._client: Optional[httpx.Client] = None
+        self._thread_local = threading.local()
+        self._all_clients: List[httpx.Client] = []
+        self._client_lock = threading.Lock()
+        self._refresh_lock = threading.Lock()
 
         # Composite delegate clients
         self._sync_client = CloudSyncClient(self)
@@ -39,17 +44,32 @@ class CloudAuthService:
 
         self.load_session()
     def _get_client(self, timeout: float = 30.0) -> httpx.Client:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.Client(timeout=httpx.Timeout(timeout, connect=10.0), limits=self._limits)
-        return self._client
+        # Each worker thread gets its own isolated httpx.Client so concurrent syncs
+        # never block or corrupt the heartbeat and command polling sockets.
+        client = getattr(self._thread_local, "client", None)
+        if client is None or client.is_closed:
+            client = httpx.Client(timeout=httpx.Timeout(timeout, connect=10.0), limits=self._limits)
+            self._thread_local.client = client
+            with self._client_lock:
+                self._all_clients.append(client)
+            # Also track on self._client for legacy callers/cleanup compatibility
+            self._client = client
+        return client
 
     def close(self) -> None:
-        if self._client and not self._client.is_closed:
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        with self._client_lock:
+            clients = list(self._all_clients)
+            self._all_clients.clear()
+        if self._client and self._client not in clients:
+            clients.append(self._client)
+        for c in clients:
+            if c and not c.is_closed:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        self._thread_local = threading.local()
+        self._client = None
 
     def __del__(self) -> None:
         try:
@@ -279,10 +299,20 @@ class CloudAuthService:
                 resp_data = data.get("data") or data
                 access_token = resp_data.get("accessToken") or resp_data.get("token") or ""
                 refresh_token = resp_data.get("refreshToken", "")
-                user = resp_data.get("user") or {}
+                raw_user = resp_data.get("user")
+                user = dict(raw_user) if isinstance(raw_user, dict) else {}
 
-                if not user and "email" in resp_data:
-                    user = resp_data
+                # Preserve connector, plan, subscription, permissions returned alongside tokens
+                if isinstance(resp_data.get("connector"), dict):
+                    user["connector"] = resp_data["connector"]
+                if "plan" in resp_data:
+                    user["plan"] = resp_data.get("plan")
+                if "subscription" in resp_data:
+                    user["subscription"] = resp_data.get("subscription")
+                if isinstance(resp_data.get("permissions"), list):
+                    user["permissions"] = resp_data["permissions"]
+                if not user.get("email"):
+                    user["email"] = clean_email
 
                 self.save_session(access_token, refresh_token, user)
                 return True, data.get("message", "Login successful!"), user
@@ -297,30 +327,30 @@ class CloudAuthService:
             return False, f"Connection error during OTP verification: {exc}", {}
 
     def refresh_token(self) -> Tuple[bool, str]:
-       
-        if not self.refresh_token_val:
-            return False, "No refresh token available."
+        with self._refresh_lock:
+            if not self.refresh_token_val:
+                return False, "No refresh token available."
 
-        url = f"{self.base_url}/auth/refresh"
-        payload = {"refreshToken": self.refresh_token_val}
+            url = f"{self.base_url}/auth/refresh"
+            payload = {"refreshToken": self.refresh_token_val}
 
-        try:
-            client = self._get_client(10.0)
-            res = client.post(url, json=payload)
-            data = res.json() if res.text else {}
+            try:
+                client = self._get_client(10.0)
+                res = client.post(url, json=payload, timeout=10.0)
+                data = res.json() if res.text else {}
 
-            if res.status_code == 200 or data.get("success") is True:
-                resp_data = data.get("data") or data
-                new_access_token = str(resp_data.get("accessToken") or resp_data.get("token") or "")
-                new_refresh_token = str(resp_data.get("refreshToken") or self.refresh_token_val or "")
-                if new_access_token:
-                    self.save_session(new_access_token, new_refresh_token, self.current_user)
-                    return True, "Token refreshed successfully."
-                return False, "No access token in refresh response."
-            else:
-                return False, data.get("message", "Token refresh failed.")
-        except Exception as exc:
-            return False, f"Token refresh error: {exc}"
+                if res.status_code == 200 or data.get("success") is True:
+                    resp_data = data.get("data") or data
+                    new_access_token = str(resp_data.get("accessToken") or resp_data.get("token") or "")
+                    new_refresh_token = str(resp_data.get("refreshToken") or self.refresh_token_val or "")
+                    if new_access_token:
+                        self.save_session(new_access_token, new_refresh_token, self.current_user)
+                        return True, "Token refreshed successfully."
+                    return False, "No access token in refresh response."
+                else:
+                    return False, data.get("message", "Token refresh failed.")
+            except Exception as exc:
+                return False, f"Token refresh error: {exc}"
 
     def logout(self) -> Tuple[bool, str]:
         """
@@ -344,17 +374,8 @@ class CloudAuthService:
         except Exception:
             pass
 
-        # 1. Clear & close HTTP client (clearing all cookies and socket pool)
-        if self._client is not None:
-            try:
-                self._client.cookies.clear()
-            except Exception:
-                pass
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        # 1. Clear & close all HTTP clients (clearing all cookies and socket pools)
+        self.close()
 
         # 2. Reset in-memory auth state
         self.access_token = None
@@ -772,6 +793,63 @@ class CloudAuthService:
     def is_authenticated(self) -> bool:
         """Returns True if a valid access token is present."""
         return bool(self.access_token)
+
+    @staticmethod
+    def _evaluate_plan_fields(user_data: Any) -> Optional[bool]:
+        """
+        Evaluates plan & subscription presence from session or /me payload.
+        Returns None if plan/subscription keys are absent (legacy session),
+        False if either plan or subscription is null/empty/inactive,
+        and True when an active plan & subscription exist.
+        """
+        if not isinstance(user_data, dict):
+            return None
+        if "plan" not in user_data and "subscription" not in user_data:
+            return None
+
+        plan_val = user_data.get("plan")
+        sub_val = user_data.get("subscription")
+
+        if plan_val is None or sub_val is None:
+            return False
+        if isinstance(plan_val, dict) and not plan_val:
+            return False
+        if isinstance(sub_val, dict):
+            if not sub_val:
+                return False
+            if sub_val.get("active") is False:
+                return False
+            sub_status = str(sub_val.get("status") or "").strip().upper()
+            if sub_status in ("EXPIRED", "CANCELLED", "CANCELED", "INACTIVE", "SUSPENDED", "NONE"):
+                return False
+
+        return True
+
+    def has_active_plan(self, refresh_from_api: bool = False) -> bool:
+        """
+        Returns True if the authenticated connector has an active plan & subscription.
+        Explicitly returns False when verify-otp or /me reports plan=None or subscription=None.
+        Legacy sessions without plan/subscription keys fail open unless /me proves otherwise.
+        """
+        if not self.access_token:
+            return True
+
+        cached_status = self._evaluate_plan_fields(self.current_user)
+        if refresh_from_api and (cached_status is None or cached_status is False):
+            try:
+                ok, _ = self.get_me()
+                if ok:
+                    refreshed_status = self._evaluate_plan_fields(self.current_user)
+                    if refreshed_status is not None:
+                        if self.access_token:
+                            self.save_session(self.access_token, self.refresh_token_val, self.current_user)
+                        return refreshed_status
+            except Exception:
+                pass
+
+        if cached_status is None:
+            return True
+        return bool(cached_status)
 
     def sync_complete(
         self,

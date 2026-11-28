@@ -122,6 +122,8 @@ class ConnectorMainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.sc_login)
 
     def on_login_successful(self, mobile: str):
+        if hasattr(self, "sc_dash") and self.sc_dash:
+            self.sc_dash.ensure_background_workers_running()
         self.stack.setCurrentWidget(self.sc_probe)
         QTimer.singleShot(500, self.sc_probe.check_connection)
 
@@ -137,6 +139,7 @@ class ConnectorMainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.sc_dash)
 
     def on_probe_source_selected(self, source_type: str):
+        self.sc_dash.ensure_background_workers_running()
         self.sc_dash.set_source_filter(source_type)
         self.stack.setCurrentWidget(self.sc_dash)
 
@@ -342,6 +345,12 @@ class ConnectorMainWindow(QMainWindow):
         self.activateWindow()
 
     def trigger_sync_now(self):
+        from shared.auth.cloud_auth_service import cloud_auth_service
+        if not cloud_auth_service.has_active_plan(refresh_from_api=True):
+            self.restore_window()
+            if hasattr(self, "sc_dash") and self.sc_dash:
+                self.sc_dash.start_qthread_sync("", "TALLY")
+            return
         self.tray_icon.show_toast("Syncing", "Manual background sync started...")
         if hasattr(self, "sc_dash") and self.sc_dash:
             self.sc_dash.start_qthread_sync("", "TALLY")

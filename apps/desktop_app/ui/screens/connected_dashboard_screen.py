@@ -57,7 +57,34 @@ class ConnectedDashboardScreen(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.ensure_background_workers_running()
         self.refresh_sync_interval()
+
+    def ensure_background_workers_running(self):
+        """Restarts dashboard timers and RemoteCommandWorker if stopped (e.g. after logout -> re-login)."""
+        try:
+            from shared.auth.cloud_auth_service import cloud_auth_service
+            if not cloud_auth_service.is_authenticated:
+                return
+        except Exception:
+            pass
+
+        if hasattr(self, "auto_timer") and self.auto_timer and not self.auto_timer.isActive():
+            self.auto_timer.start(25000)
+            self.load_live_companies()
+
+        if hasattr(self, "periodic_sync_timer") and self.periodic_sync_timer and not self.periodic_sync_timer.isActive():
+            self.refresh_sync_interval()
+
+        worker = getattr(self, "command_worker", None)
+        if worker is None or not worker.isRunning() or not getattr(worker, "_is_running", True):
+            if worker is not None and worker.isRunning():
+                worker.wait(1000)
+            self.command_worker = RemoteCommandWorker(poll_interval_seconds=15, parent=self)
+            self.command_worker.command_received.connect(self.on_command_received)
+            self.command_worker.command_processed.connect(self.on_command_processed)
+            self.command_worker.start()
+            logger.info("Dashboard: RemoteCommandWorker started/restarted.")
 
     def refresh_sync_interval(self, custom_interval: Optional[str] = None):
         """Reads current sync_interval_minutes from connection config and updates the periodic timer."""
@@ -251,6 +278,18 @@ class ConnectedDashboardScreen(QWidget):
         layout.addWidget(CtrlBooksFooter())
         self.load_live_companies()
 
+    def _ensure_active_plan_for_sync(self, is_periodic: bool = False) -> bool:
+        """Blocks Tally sync when plan or subscription is null/inactive and prompts user to buy a plan."""
+        from shared.auth.cloud_auth_service import cloud_auth_service
+        if cloud_auth_service.has_active_plan(refresh_from_api=(not is_periodic)):
+            return True
+
+        logger.info("Sync blocked: No active plan or subscription found for account.")
+        if not is_periodic:
+            from apps.desktop_app.ui.widgets.plan_required_dialog import show_plan_required_dialog
+            show_plan_required_dialog(parent=self)
+        return False
+
     def on_header_sync_clicked(self):
         self.start_qthread_sync("", "TALLY")
 
@@ -262,6 +301,9 @@ class ConnectedDashboardScreen(QWidget):
         If already configured:
             Starts sync immediately using the saved date range.
         """
+        if not self._ensure_active_plan_for_sync(is_periodic=False):
+            return
+
         from shared.cloud.helpers import get_company_sync_dates, save_company_sync_dates
         from apps.desktop_app.ui.widgets.sync_date_dialog import SyncDateDialog
 
@@ -281,6 +323,9 @@ class ConnectedDashboardScreen(QWidget):
 
     def handle_change_sync_date(self, comp_name: str, source: str, card: Optional[CompanyCardFrame] = None):
         """Opens SyncDateDialog from 3-dots menu to edit company financial year / date range."""
+        if not self._ensure_active_plan_for_sync(is_periodic=False):
+            return
+
         from shared.cloud.helpers import get_company_sync_dates, save_company_sync_dates
         from apps.desktop_app.ui.widgets.sync_date_dialog import SyncDateDialog
         from apps.desktop_app.ui.widgets.toast import ToastNotification
@@ -421,7 +466,7 @@ class ConnectedDashboardScreen(QWidget):
             self.periodic_sync_timer.stop()
         if hasattr(self, "command_worker") and self.command_worker:
             self.command_worker.stop()
-            self.command_worker.wait(200)
+            self.command_worker.wait(1000)
 
         # 2. Cancel and terminate any running background sync workers
         if hasattr(self, "_active_workers"):
@@ -688,6 +733,9 @@ class ConnectedDashboardScreen(QWidget):
             logger.debug(f"Error in on_company_synced_instant: {exc}")
 
     def start_qthread_sync(self, comp_name: str, source: str, card: Optional[CompanyCardFrame] = None, is_full_sync: bool = False, is_periodic: bool = False, from_date: Optional[str] = None, to_date: Optional[str] = None):
+        if not self._ensure_active_plan_for_sync(is_periodic=is_periodic):
+            return
+
         self._active_workers = [w for w in self._active_workers if w.isRunning()]
 
         # Check if an existing worker is already handling sync

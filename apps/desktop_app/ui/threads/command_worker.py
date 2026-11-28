@@ -3,6 +3,9 @@
 # pyright: reportGeneralTypeIssues=false
 import time
 import asyncio
+import threading
+import os
+import platform
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
 from bson import ObjectId
@@ -41,17 +44,45 @@ class RemoteCommandWorker(QThread):
         self.settings = get_settings()
         self.poll_interval = poll_interval_seconds
         self._is_running = True
+        self._stop_event = threading.Event()
+        self._heartbeat_thread: Optional[threading.Thread] = None
         self.importer_service = ImporterService()
         self.last_heartbeat_time: float = 0.0
-        self.heartbeat_interval_seconds: float = 30.0
+        self.heartbeat_interval_seconds: float = 15.0
 
     def stop(self):
         self._is_running = False
+        self._stop_event.set()
+
+    def _heartbeat_loop(self):
+        """Dedicated non-blocking heartbeat loop so heavy Tally syncs/commands never push status OFFLINE."""
+        logger.info(f"Connector Heartbeat Thread started (Interval: {self.heartbeat_interval_seconds}s)")
+        while self._is_running and not self._stop_event.is_set():
+            if cloud_auth_service.access_token:
+                try:
+                    self.last_heartbeat_time = time.time()
+                    ok, hb_msg, hb_data = cloud_auth_service.send_heartbeat()
+                    if ok:
+                        logger.debug(f"Heartbeat sent to cloud: {hb_msg} (Tally: {hb_data.get('tallyConnected')})")
+                    else:
+                        logger.warning(f"Heartbeat warning: {hb_msg}")
+                except Exception as exc:
+                    logger.warning(f"Heartbeat cycle error: {exc}")
+            self._stop_event.wait(timeout=self.heartbeat_interval_seconds)
 
     def run(self):
-        if not self._is_running:
+        if not self._is_running or self._stop_event.is_set():
             return
         logger.info(f"Remote Command Worker started (Polling every {self.poll_interval}s)...")
+
+        # Launch dedicated heartbeat thread immediately so cloud never sees transient OFFLINE gaps
+        self._heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop,
+            daemon=True,
+            name="CtrlBooksHeartbeatThread",
+        )
+        self._heartbeat_thread.start()
+
         if self._is_running and cloud_auth_service.access_token:
             try:
                 ok, _, cfg = cloud_auth_service.get_remote_config()
@@ -60,35 +91,24 @@ class RemoteCommandWorker(QThread):
             except Exception as exc:
                 logger.debug(f"Config fetch error: {exc}")
 
-        while self._is_running:
+        while self._is_running and not self._stop_event.is_set():
             if cloud_auth_service.access_token:
-                # 1. Periodic presence heartbeat to Cloud Server (keeps web status ONLINE)
-                now = time.time()
-                if now - self.last_heartbeat_time >= self.heartbeat_interval_seconds:
-                    self.last_heartbeat_time = now
-                    try:
-                        ok, hb_msg, hb_data = cloud_auth_service.send_heartbeat()
-                        if ok:
-                            logger.debug(f"Heartbeat sent to cloud: {hb_msg} (Tally: {hb_data.get('tallyConnected')})")
-                    except Exception as exc:
-                        logger.debug(f"Heartbeat cycle notice: {exc}")
-
-                # 2. Remote command polling
+                # 1. Remote command polling
                 try:
                     self._poll_and_execute_commands()
                 except Exception as exc:
                     logger.warning(f"Error in remote command cycle: {exc}")
 
-                # 3. Drain pending voucher queue
+                # 2. Drain pending voucher queue
                 try:
                     self._drain_pending_voucher_queue()
                 except Exception as exc:
                     logger.debug(f"Error draining pending queue: {exc}")
 
-            for _ in range(self.poll_interval * 2):
-                if not self._is_running:
-                    break
-                time.sleep(0.5)
+            self._stop_event.wait(timeout=self.poll_interval)
+
+        if self._heartbeat_thread and self._heartbeat_thread.is_alive():
+            self._heartbeat_thread.join(timeout=1.0)
 
     def _poll_and_execute_commands(self):
         ok, msg, commands = cloud_auth_service.get_pending_commands()
@@ -99,6 +119,7 @@ class RemoteCommandWorker(QThread):
         curr_org = getattr(cloud_auth_service, "organization_id", None) or (cloud_auth_service.current_user or {}).get("organizationId")
         curr_email = getattr(cloud_auth_service, "email", None) or (cloud_auth_service.current_user or {}).get("email")
         curr_dev = getattr(cloud_auth_service, "device_id", None)
+        local_hostname = (os.getenv("COMPUTERNAME", platform.node()) or "").strip().lower()
 
         for cmd in commands:
             if not self._is_running:
@@ -115,9 +136,14 @@ class RemoteCommandWorker(QThread):
 
             cmd_dev = cmd.get("deviceId") or cmd.get("device_id") or payload.get("deviceId") or payload.get("device_id")
             if cmd_dev and curr_dev and str(cmd_dev) != str(curr_dev):
-                # Don't drop commands created from web browser or without hardware binding
-                if str(cmd_dev).strip().lower() not in ("web", "browser", "portal", "cloud", "all", "none", "", "null", "undefined"):
-                    logger.info(f"Skipping command #{cmd_id}: deviceId mismatch (cmd={cmd_dev}, active={curr_dev})")
+                # Don't drop commands created from web browser, without hardware binding, or for the same host PC
+                cmd_dev_name = str(
+                    cmd.get("deviceName") or cmd.get("device_name")
+                    or payload.get("deviceName") or payload.get("device_name") or ""
+                ).strip().lower()
+                is_same_host = bool(local_hostname and cmd_dev_name and cmd_dev_name == local_hostname)
+                if not is_same_host and str(cmd_dev).strip().lower() not in ("web", "browser", "portal", "cloud", "all", "none", "", "null", "undefined"):
+                    logger.warning(f"Skipping command #{cmd_id}: deviceId mismatch (cmd={cmd_dev}, active={curr_dev})")
                     continue
 
             cmd_email = cmd.get("email") or cmd.get("userEmail") or payload.get("email") or payload.get("userEmail")

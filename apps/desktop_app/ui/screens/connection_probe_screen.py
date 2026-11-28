@@ -47,7 +47,7 @@ class ConnectionProbeScreen(QWidget):
 
         self.header = CtrlBooksHeader()
         self.header.refresh_clicked.connect(self.check_connection)
-        self.header.auto_detect_clicked.connect(self.run_auto_detect)
+        self.header.auto_detect_clicked.connect(lambda: self.run_auto_detect(force_auto=True))
         self.header.nav_requested.connect(self.nav_requested.emit)
         layout.addWidget(self.header)
 
@@ -317,7 +317,7 @@ class ConnectionProbeScreen(QWidget):
 
         self.btn_auto_detect = QPushButton()
         self.btn_auto_detect.setVisible(False)
-        self.detect_card.mousePressEvent = lambda e: self.run_auto_detect()
+        self.detect_card.mousePressEvent = lambda e: self.run_auto_detect(force_auto=True)
 
         card_layout.addWidget(self.detect_card)
         body_layout.addWidget(self.central_card)
@@ -339,12 +339,15 @@ class ConnectionProbeScreen(QWidget):
 
         from shared.connection_config import save_connection_config
         save_connection_config(port=port)
-        self.check_connection()
+        self.run_auto_detect(force_auto=False, strict_manual=True)
 
     def check_connection(self):
-        self.run_auto_detect()
+        from shared.connection_config import load_connection_config
+        cfg = load_connection_config()
+        is_auto = bool(cfg.get("auto_connect", False))
+        self.run_auto_detect(force_auto=is_auto, strict_manual=(not is_auto))
 
-    def run_auto_detect(self):
+    def run_auto_detect(self, force_auto: bool = False, strict_manual: bool = False):
         if getattr(self, "_is_detecting", False):
             return
 
@@ -352,12 +355,14 @@ class ConnectionProbeScreen(QWidget):
         cfg = load_connection_config()
         configured_port = int(cfg.get("tally_port", 9000))
         t_host = str(cfg.get("tally_host", "127.0.0.1")).strip() or "127.0.0.1"
-        auto_connect = bool(cfg.get("auto_connect", True))
+        auto_connect = bool(cfg.get("auto_connect", False))
 
         if hasattr(self, "port_input"):
             p_text = self.port_input.text().strip()
             if p_text.isdigit():
                 configured_port = int(p_text)
+
+        use_auto = False if strict_manual else bool(force_auto or auto_connect)
 
         self._is_detecting = True
         self.btn_auto_detect.setEnabled(False)
@@ -382,8 +387,15 @@ class ConnectionProbeScreen(QWidget):
                 "tally_companies": [],
             }
             try:
-                from shared.connection_config import resolve_active_tally_port
-                active_host, active_port = resolve_active_tally_port(preferred_port=configured_port, preferred_host=t_host)
+                if use_auto:
+                    from shared.connection_config import resolve_active_tally_port
+                    active_host, active_port = resolve_active_tally_port(
+                        preferred_port=configured_port,
+                        preferred_host=t_host,
+                        force_auto=True,
+                    )
+                else:
+                    active_host, active_port = t_host, configured_port
                 ok, comps, msg = test_tally_port(host=active_host, port=active_port, timeout=2.0)
                 if ok:
                     result["tally_ok"] = True

@@ -10,7 +10,7 @@ router = APIRouter(prefix="/api/system", tags=["System Checks & Settings"])
 class ConnectionSettingsPayload(BaseModel):
     host: str = "localhost"
     port: int = 9000
-    auto_connect: bool = True
+    auto_connect: bool = False
     sync_interval_minutes: int = 2
 
 current_settings = ConnectionSettingsPayload()

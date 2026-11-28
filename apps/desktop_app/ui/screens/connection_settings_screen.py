@@ -95,8 +95,8 @@ class ConnectionSettingsScreen(QWidget):
         from shared.connection_config import load_connection_config
         saved_cfg = load_connection_config()
 
-        self.auto_chk = QCheckBox("AUTO")
-        self.auto_chk.setChecked(bool(saved_cfg.get("auto_connect", True)))
+        self.auto_chk = QCheckBox("AUTO (Auto-Detect Port)")
+        self.auto_chk.setChecked(bool(saved_cfg.get("auto_connect", False)))
         self.auto_chk.setStyleSheet("""
             QCheckBox {
                 color: #059669;
@@ -327,7 +327,7 @@ class ConnectionSettingsScreen(QWidget):
         try:
             from shared.connection_config import load_connection_config
             cfg = load_connection_config()
-            self.auto_chk.setChecked(bool(cfg.get("auto_connect", True)))
+            self.auto_chk.setChecked(bool(cfg.get("auto_connect", False)))
             self.host_input.setText(str(cfg.get("tally_host", "127.0.0.1")))
             self.port_input.setText(str(cfg.get("tally_port", 9000)))
             saved_interval = str(cfg.get("sync_interval_minutes", "1 min")).strip()
@@ -355,7 +355,14 @@ class ConnectionSettingsScreen(QWidget):
         # 1. Save locally to disk and memory
         save_connection_config(host=host, port=port, sync_interval_minutes=interval, auto_connect=auto_conn)
 
-        # 2. Test port immediately
+        # 2. If AUTO mode is enabled, resolve active Tally port automatically;
+        #    otherwise strictly test the user's configured manual port.
+        if auto_conn:
+            from shared.connection_config import resolve_active_tally_port
+            host, port = resolve_active_tally_port(preferred_port=port, preferred_host=host, force_auto=True)
+            self.host_input.setText(str(host))
+            self.port_input.setText(str(port))
+
         is_online, comps, msg = test_tally_port(host=host, port=port, timeout=1.5)
         if is_online:
             self.save_btn.setText(f"Saved ✓ (Port {port} Online)")

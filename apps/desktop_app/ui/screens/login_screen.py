@@ -349,6 +349,9 @@ class LoginScreen(QWidget):
         self.verify_btn.setEnabled(True)
         if ok:
             self._show_message("Login successful! Redirecting...", is_error=False)
+            if not cloud_auth_service.has_active_plan(refresh_from_api=False):
+                from apps.desktop_app.ui.widgets.plan_required_dialog import show_plan_required_dialog
+                show_plan_required_dialog(parent=self)
             self.login_successful.emit(email)
         else:
             self._show_message(msg, is_error=True)

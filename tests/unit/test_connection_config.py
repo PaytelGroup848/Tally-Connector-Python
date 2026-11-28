@@ -23,9 +23,78 @@ class TestConnectionConfig(unittest.TestCase):
         self.assertEqual(cfg.get("sync_interval_minutes"), "15 mins")
         self.assertFalse(cfg.get("auto_connect"))
 
+    def test_default_is_manual_mode(self):
+        import json
+        from shared.connection_config import CONFIG_FILE
+
+        # Backup existing config if present
+        backup = CONFIG_FILE.read_text(encoding="utf-8") if CONFIG_FILE.exists() else None
+        try:
+            if CONFIG_FILE.exists():
+                CONFIG_FILE.unlink()
+
+            cfg = load_connection_config()
+            self.assertFalse(cfg.get("auto_connect"))
+            self.assertEqual(cfg.get("tally_port"), 9000)
+
+            # Simulate legacy config without migration flag (auto_connect was True by old default)
+            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG_FILE.write_text(
+                json.dumps({"tally_host": "127.0.0.1", "tally_port": 9047, "auto_connect": True}),
+                encoding="utf-8",
+            )
+            migrated = load_connection_config()
+            self.assertFalse(migrated.get("auto_connect"))
+            self.assertEqual(migrated.get("tally_port"), 9047)
+            self.assertTrue(migrated.get("manual_port_default_migrated"))
+
+            # Subsequent explicit opt-in to AUTO must persist
+            save_connection_config(auto_connect=True)
+            opted_in = load_connection_config()
+            self.assertTrue(opted_in.get("auto_connect"))
+        finally:
+            if backup is not None:
+                CONFIG_FILE.write_text(backup, encoding="utf-8")
+            elif CONFIG_FILE.exists():
+                CONFIG_FILE.unlink()
+
+    def test_manual_mode_skips_auto_discovery_and_respects_user_port(self):
+        from shared.connection_config import resolve_active_tally_port
+
+        save_connection_config(host="127.0.0.1", port=9033, auto_connect=False)
+        with patch("psutil.process_iter") as mock_proc:
+            h, p = resolve_active_tally_port()
+            self.assertEqual(h, "127.0.0.1")
+            self.assertEqual(p, 9033)
+            mock_proc.assert_not_called()
+
+    def test_company_fetch_worker_manual_mode_only_probes_configured_port(self):
+        from apps.desktop_app.ui.threads.company_fetch_worker import fetch_real_tally_companies
+
+        save_connection_config(host="127.0.0.1", port=9055, auto_connect=False)
+        probed_ports = []
+
+        class FakeSock:
+            def settimeout(self, t):
+                pass
+
+            def connect_ex(self, addr):
+                probed_ports.append(addr[1])
+                return 1  # connection refused
+
+            def close(self):
+                pass
+
+        with patch("socket.socket", return_value=FakeSock()), patch("httpx.get") as mock_get:
+            comps, ok = fetch_real_tally_companies()
+            self.assertFalse(ok)
+            self.assertEqual(comps, [])
+            self.assertEqual(probed_ports, [9055])
+            mock_get.assert_not_called()
+
     def test_reset_to_default(self):
         # Reset back to standard 9000
-        ok = save_connection_config(host="127.0.0.1", port=9000, auto_connect=True)
+        ok = save_connection_config(host="127.0.0.1", port=9000, auto_connect=False)
         self.assertTrue(ok)
         self.assertEqual(get_configured_port(), 9000)
 
@@ -34,7 +103,7 @@ class TestConnectionConfig(unittest.TestCase):
     def test_resolve_active_tally_port_with_open_port(self, mock_socket_open, mock_test_port):
         from shared.connection_config import resolve_active_tally_port
 
-        save_connection_config(host="127.0.0.1", port=9047)
+        save_connection_config(host="127.0.0.1", port=9047, auto_connect=True)
         h, p = resolve_active_tally_port()
         self.assertEqual(h, "127.0.0.1")
         self.assertEqual(p, 9047)

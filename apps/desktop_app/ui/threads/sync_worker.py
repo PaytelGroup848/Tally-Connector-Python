@@ -1062,6 +1062,16 @@ class BackgroundSyncWorker(QThread):
 
         try:
 
+            from shared.auth.cloud_auth_service import cloud_auth_service
+
+            if not cloud_auth_service.has_active_plan(refresh_from_api=False):
+
+                logger.info("BackgroundSyncWorker skipped: No active plan or subscription.")
+
+                self.sync_failed.emit("Active subscription plan required. Please purchase a plan at https://ctrlbooks.com/")
+
+                return
+
             self.progress_changed.emit(5, f"Initializing {self.source} data sync...")
 
             time.sleep(0.1)
@@ -1260,11 +1270,11 @@ class BackgroundSyncWorker(QThread):
 
             if synced_count > 0:
 
-                self.progress_changed.emit(100, f"Successfully synced {synced_count} company(s)!")
+                self.progress_changed.emit(100, f"Successfully synced {synced_count} company!")
 
                 time.sleep(0.2)
 
-                self.sync_completed.emit(f"Synced {synced_count} company(s) with Cloud & Database successfully.")
+                self.sync_completed.emit(f"Synced {synced_count} company with Cloud & Database successfully.")
 
             else:
 
