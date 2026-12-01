@@ -43,7 +43,7 @@ class ConnectedDashboardScreen(QWidget):
         self.init_ui()
         self.auto_timer = QTimer(self)
         self.auto_timer.timeout.connect(self.load_live_companies)
-        self.auto_timer.start(25000)
+        self.auto_timer.start(60000)
 
         # Periodic background auto-sync timer (respects Sync Interval Frequency setting)
         self.periodic_sync_timer = QTimer(self)
@@ -70,7 +70,7 @@ class ConnectedDashboardScreen(QWidget):
             pass
 
         if hasattr(self, "auto_timer") and self.auto_timer and not self.auto_timer.isActive():
-            self.auto_timer.start(25000)
+            self.auto_timer.start(60000)
             self.load_live_companies()
 
         if hasattr(self, "periodic_sync_timer") and self.periodic_sync_timer and not self.periodic_sync_timer.isActive():
@@ -821,7 +821,7 @@ class ConnectedDashboardScreen(QWidget):
         # Resume background auto-timer once all sync workers have finished
         if hasattr(self, "auto_timer") and not self.auto_timer.isActive():
             if not (hasattr(self, "_active_workers") and any(w.isRunning() for w in self._active_workers)):
-                self.auto_timer.start(25000)
+                self.auto_timer.start(60000)
 
         # Automatically trigger quick company list refresh so new companies / insights are synced
         QTimer.singleShot(100, self.load_live_companies)

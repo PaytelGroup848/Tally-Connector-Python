@@ -152,6 +152,7 @@ def sync_vouchers(
 
         )
 
+        is_periodic = bool(getattr(worker, "is_periodic", False))
         ok_v, code_v, text_v, err_v = worker.tally_client.send_xml_request(worker.tally_host, port, v_xml, timeout=300.0)
 
         if ok_v and code_v == 200:
@@ -172,7 +173,8 @@ def sync_vouchers(
 
 
 
-        if not extracted_vouchers and (from_alter_id is None or from_alter_id == 0):
+        # Skip heavy full-company fallback scans during idle periodic background ticks when primary HTTP 200 succeeded
+        if not extracted_vouchers and (from_alter_id is None or from_alter_id == 0) and (not is_periodic or not ok_v):
 
             logger.info(f"Retrying voucher extraction for '{c_name}' with safe core fields fallback...")
 
@@ -278,9 +280,9 @@ def sync_vouchers(
 
 
 
-        # Intelligent Self-Healing: Check if from_alter_id was contaminated by master alter IDs
+        # Intelligent Self-Healing: Check if from_alter_id was contaminated by master alter IDs (manual syncs only)
 
-        if not extracted_vouchers and from_alter_id and from_alter_id > 0:
+        if not extracted_vouchers and from_alter_id and from_alter_id > 0 and not is_periodic:
 
             try:
 

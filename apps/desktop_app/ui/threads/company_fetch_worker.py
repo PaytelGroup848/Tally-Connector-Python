@@ -177,12 +177,8 @@ def fetch_all_companies() -> tuple:
             if tally_match and "stats" in tally_match:
                 c["stats"] = tally_match["stats"]
             else:
-                t_s = fetch_tally_company_statistics(c_name, host=t_host, port=t_port, timeout=5.0)
-                if t_s and any(t_s.values()):
-                    c["stats"] = t_s
-                else:
-                    c["stats"] = fetch_db_company_statistics(c_name)
-                time.sleep(0.04)
+                # Company is not currently open in Tally — never hammer Tally with Statistics XML for closed companies
+                c["stats"] = fetch_db_company_statistics(c_name)
 
     except Exception as exc:
         logger.debug(f"Error fetching companies: {exc}")

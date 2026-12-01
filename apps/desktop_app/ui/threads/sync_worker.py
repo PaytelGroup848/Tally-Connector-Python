@@ -58,9 +58,18 @@ from apps.desktop_app.ui.threads.sync_handlers import (
 
 logger = get_logger("app.threads.sync_worker")
 
+# Per-company monotonic timestamp of last full Master/Ledger/Stock/P&L extraction
+# so idle periodic auto-sync ticks do not hammer Tally with redundant heavy XML reports every 60s.
+_LAST_FULL_MASTER_SYNC_AT: Dict[str, float] = {}
+PERIODIC_MASTER_REFRESH_SECONDS = 300.0
 
 
-__all__ = ["chunk_list", "safe_bulk_write", "BackgroundSyncWorker"]
+def clear_periodic_master_sync_cache() -> None:
+    """Clears periodic master-sync throttle cache (e.g. on logout)."""
+    _LAST_FULL_MASTER_SYNC_AT.clear()
+
+
+__all__ = ["chunk_list", "safe_bulk_write", "BackgroundSyncWorker", "clear_periodic_master_sync_cache"]
 
 
 
@@ -728,68 +737,8 @@ class BackgroundSyncWorker(QThread):
 
         now_dt = datetime.now(timezone.utc)
 
-
-
-        self.progress_changed.emit(base_pct + 16, f"[{idx}/{total_companies}] Extracting Groups...")
-
-        self._sync_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
-
-
-
-        self.progress_changed.emit(base_pct + 18, f"[{idx}/{total_companies}] Extracting Godowns...")
-
-        self._sync_godowns(tally_c_name, tally_port, now_iso, org_oid, c_oid)
-
-
-
-        self.progress_changed.emit(base_pct + 20, f"[{idx}/{total_companies}] Extracting Units of Measure...")
-
-        self._sync_units(tally_c_name, tally_port, now_iso, org_oid, c_oid)
-
-
-
-        self._sync_stock_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
-
-
-
-        self.progress_changed.emit(base_pct + 22, f"[{idx}/{total_companies}] Extracting Voucher Types...")
-
-        self._sync_voucher_types(tally_c_name, tally_port, now_iso, org_oid, c_oid)
-
-
-
-        if self._is_cancelled:
-
-            return False, "Cancelled"
-
-
-
-        self.progress_changed.emit(base_pct + 25, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Ledgers & Accounts...")
-
-        extracted_ledgers, max_ledger_alter = self._sync_ledgers(tally_c_name, tally_port, now_iso, now_dt, org_oid, c_oid)
-
-
-
-        if self._is_cancelled:
-
-            return False, "Cancelled"
-
-
-
-        self.progress_changed.emit(base_pct + 45, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Stock Items & Inventory...")
-
-        extracted_stock_items, max_stock_alter = self._sync_stock_items(tally_c_name, tally_port, now_iso, org_oid, c_oid)
-
-
-
-        if self._is_cancelled:
-
-            return False, "Cancelled"
-
-
-
         # Always load local checkpoint before incremental/date-change checks so date-range wipe detection never hits UnboundLocalError
-        from shared.cloud.helpers import get_local_checkpoint
+        from shared.cloud.helpers import get_local_checkpoint, get_company_sync_dates, format_tally_date
         local_cp = (
             get_local_checkpoint(cloud_cid or c_name)
             or get_local_checkpoint(c_name)
@@ -801,69 +750,36 @@ class BackgroundSyncWorker(QThread):
         from_alter_id: Optional[int] = None
 
         if not self.is_full_sync:
-
-            # 1. Primary: Persistent local checkpoint (pure cloud mode)
-
             # CRITICAL: Vouchers have an independent ALTERID counter in Tally from Masters (Ledgers/Stock).
-
             # NEVER fall back to last_alter_id, which would filter out vouchers with lower alter IDs.
-
             if local_cp:
-
                 raw_alt = local_cp.get("last_voucher_alter_id")
-
                 if raw_alt is not None:
-
                     try:
-
                         from_alter_id = int(raw_alt)
-
                     except (ValueError, TypeError):
-
                         from_alter_id = None
 
-
-
-            # 2. Secondary: Fallback to MongoDB if direct_mongo_sync_enabled and no local checkpoint
-
             if from_alter_id is None:
-
                 from shared.config import get_settings
-
                 if get_settings().direct_mongo_sync_enabled:
-
                     try:
-
                         comp_doc = get_collection("companies").find_one({
-
                             "$or": [{"company_name": c_name}, {"name": c_name}, {"tallyCompanyName": c_name}, {"company_name": tally_c_name}]
-
                         })
-
                         if comp_doc:
-
                             raw_alt = comp_doc.get("last_voucher_alter_id")
-
                             if raw_alt is not None:
-
                                 try:
-
                                     from_alter_id = int(raw_alt)
-
                                 except (ValueError, TypeError):
-
                                     from_alter_id = None
-
                     except Exception as e_alt:
-
                         logger.debug(f"Could not load last_voucher_alter_id for '{c_name}': {e_alt}")
-
-
 
         comp_from_date = self.from_date
         comp_to_date = self.to_date
         is_date_filtered = False
-        from shared.cloud.helpers import get_company_sync_dates, format_tally_date
         if not comp_from_date or not comp_to_date:
             f_d, t_d, is_c = get_company_sync_dates(cloud_cid or c_name)
             if not is_c and tally_c_name != c_name:
@@ -878,7 +794,6 @@ class BackgroundSyncWorker(QThread):
         fmt_comp_from = format_tally_date(comp_from_date) if comp_from_date else None
         fmt_comp_to = format_tally_date(comp_to_date) if comp_to_date else None
 
-        # Check if date range has changed since the last successful sync
         last_synced_from = local_cp.get("last_synced_from_date") if local_cp else None
         last_synced_to = local_cp.get("last_synced_to_date") if local_cp else None
 
@@ -892,18 +807,101 @@ class BackgroundSyncWorker(QThread):
             logger.info(f"Sync date range changed for '{c_name}' ({last_synced_from}..{last_synced_to} -> {fmt_comp_from}..{fmt_comp_to}). Forcing INITIAL sync with full replace.")
             from_alter_id = None
 
-        sync_label = f"Delta > {from_alter_id}" if from_alter_id else "Full"
-        self.progress_changed.emit(base_pct + 60, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Vouchers ({sync_label})...")
-        extracted_vouchers, max_voucher_alter = self._sync_vouchers(
-            tally_c_name, tally_port, now_iso, org_oid, c_oid,
-            from_alter_id=from_alter_id, base_pct=base_pct, idx=idx, total_companies=total_companies,
-            from_date=comp_from_date, to_date=comp_to_date
-        )
+        comp_throttle_key = c_name.strip().lower()
+        is_idle_periodic_mode = bool(getattr(self, "is_periodic", False) and not self.is_full_sync and not is_date_changed)
 
-        self.progress_changed.emit(base_pct + 68, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Profit & Loss Accounts...")
-        extracted_pl_accounts = self._sync_pl_accounts(
-            tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
-        )
+        extracted_ledgers: List[Dict[str, Any]] = []
+        max_ledger_alter = 0
+        extracted_stock_items: List[Dict[str, Any]] = []
+        max_stock_alter = 0
+        extracted_vouchers: List[Dict[str, Any]] = []
+        max_voucher_alter = 0
+        extracted_pl_accounts: List[Dict[str, Any]] = []
+        skipped_heavy_masters = False
+
+        if is_idle_periodic_mode:
+            # Periodic mode: check lightweight delta vouchers FIRST before hitting heavy full Masters/Ledgers/Stock/P&L
+            sync_label = f"Delta > {from_alter_id}" if from_alter_id else "Full"
+            self.progress_changed.emit(base_pct + 40, f"[{idx}/{total_companies}] Checking '{tally_c_name}' Vouchers ({sync_label})...")
+            extracted_vouchers, max_voucher_alter = self._sync_vouchers(
+                tally_c_name, tally_port, now_iso, org_oid, c_oid,
+                from_alter_id=from_alter_id, base_pct=base_pct, idx=idx, total_companies=total_companies,
+                from_date=comp_from_date, to_date=comp_to_date
+            )
+            if self._is_cancelled:
+                return False, "Cancelled"
+
+            last_master_ts = _LAST_FULL_MASTER_SYNC_AT.get(comp_throttle_key, 0.0)
+            masters_cooldown_elapsed = (time.monotonic() - last_master_ts) >= PERIODIC_MASTER_REFRESH_SECONDS
+            should_refresh_masters = bool(extracted_vouchers) or masters_cooldown_elapsed
+
+            if should_refresh_masters:
+                self.progress_changed.emit(base_pct + 50, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Masters & Balances...")
+                self._sync_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self._sync_godowns(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self._sync_units(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self._sync_stock_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self._sync_voucher_types(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                if self._is_cancelled:
+                    return False, "Cancelled"
+                extracted_ledgers, max_ledger_alter = self._sync_ledgers(tally_c_name, tally_port, now_iso, now_dt, org_oid, c_oid)
+                if self._is_cancelled:
+                    return False, "Cancelled"
+                extracted_stock_items, max_stock_alter = self._sync_stock_items(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                if self._is_cancelled:
+                    return False, "Cancelled"
+                extracted_pl_accounts = self._sync_pl_accounts(
+                    tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
+                )
+                _LAST_FULL_MASTER_SYNC_AT[comp_throttle_key] = time.monotonic()
+            else:
+                skipped_heavy_masters = True
+                logger.debug(
+                    f"Periodic sync fast-path for '{c_name}': 0 new vouchers and masters synced < {int(PERIODIC_MASTER_REFRESH_SECONDS)}s ago; skipping full Ledger/Stock/P&L scan."
+                )
+        else:
+            self.progress_changed.emit(base_pct + 16, f"[{idx}/{total_companies}] Extracting Groups...")
+            self._sync_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+            self.progress_changed.emit(base_pct + 18, f"[{idx}/{total_companies}] Extracting Godowns...")
+            self._sync_godowns(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+            self.progress_changed.emit(base_pct + 20, f"[{idx}/{total_companies}] Extracting Units of Measure...")
+            self._sync_units(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+            self._sync_stock_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+            self.progress_changed.emit(base_pct + 22, f"[{idx}/{total_companies}] Extracting Voucher Types...")
+            self._sync_voucher_types(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+            if self._is_cancelled:
+                return False, "Cancelled"
+
+            self.progress_changed.emit(base_pct + 25, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Ledgers & Accounts...")
+            extracted_ledgers, max_ledger_alter = self._sync_ledgers(tally_c_name, tally_port, now_iso, now_dt, org_oid, c_oid)
+
+            if self._is_cancelled:
+                return False, "Cancelled"
+
+            self.progress_changed.emit(base_pct + 45, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Stock Items & Inventory...")
+            extracted_stock_items, max_stock_alter = self._sync_stock_items(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+            if self._is_cancelled:
+                return False, "Cancelled"
+
+            sync_label = f"Delta > {from_alter_id}" if from_alter_id else "Full"
+            self.progress_changed.emit(base_pct + 60, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Vouchers ({sync_label})...")
+            extracted_vouchers, max_voucher_alter = self._sync_vouchers(
+                tally_c_name, tally_port, now_iso, org_oid, c_oid,
+                from_alter_id=from_alter_id, base_pct=base_pct, idx=idx, total_companies=total_companies,
+                from_date=comp_from_date, to_date=comp_to_date
+            )
+
+            self.progress_changed.emit(base_pct + 68, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Profit & Loss Accounts...")
+            extracted_pl_accounts = self._sync_pl_accounts(
+                tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
+            )
+            _LAST_FULL_MASTER_SYNC_AT[comp_throttle_key] = time.monotonic()
 
         last_alter_id = max(max_ledger_alter, max_stock_alter, max_voucher_alter, from_alter_id or 0)
         is_incremental = bool(from_alter_id and from_alter_id > 0 and not is_date_changed)
@@ -931,6 +929,10 @@ class BackgroundSyncWorker(QThread):
             self.progress_changed.emit(base_pct + 95, f"⚠️ '{c_name}': {push_msg}")
 
             return False, f"{c_name}: {push_msg}"
+
+        if skipped_heavy_masters and not extracted_vouchers:
+            # Idle periodic tick with 0 changes: preserve existing checkpoint & UI card counts untouched
+            return True, ""
 
 
 

@@ -437,6 +437,11 @@ class CloudAuthService:
             clear_fetched_companies_cache()
         except Exception:
             pass
+        try:
+            from apps.desktop_app.ui.threads.sync_worker import clear_periodic_master_sync_cache
+            clear_periodic_master_sync_cache()
+        except Exception:
+            pass
 
         logger.info("Complete logout cleanup performed: cookies, session, profile cache, checkpoints, and memory cleared.")
         return True, "Logged out successfully."
