@@ -1,8 +1,8 @@
 # pyright: reportArgumentType=false
-import asyncio
 from datetime import datetime, timezone
 from typing import Dict, Any, Tuple, Optional
 from shared.logging_config import get_logger
+from apps.desktop_app.ui.threads.command_handlers.async_runner import run_async_tally_task
 
 logger = get_logger("app.threads.command_handlers.stock")
 
@@ -80,51 +80,49 @@ def execute_create_stock_item_command(
     result_data = {}
     error_msg = None
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        res = loop.run_until_complete(importer_service.create_stock_item(norm_payload))
-        if res.get("status") == "SUCCESS":
-            success = True
-            ext_id = res.get("tallyExternalId") or res.get("guid") or f"TALLY-{norm_payload.get('name')}"
-            result_data = {
-                "itemName": norm_payload.get("name"),
-                "tallyExternalId": ext_id,
-                "guid": ext_id,
-                "status": "SUCCESS"
-            }
-            from shared.config import get_settings
-            if get_settings().direct_mongo_sync_enabled:
-                try:
-                    from shared.db.mongo_client import get_collection
-                    s_name = norm_payload.get("name")
-                    for c_name in ["stock_items", "items"]:
-                        c_col = get_collection(c_name)
-                        q = {"$or": [{"name": s_name}, {"itemName": s_name}]}
-                        if comp_id:
-                            q["companyId"] = comp_id
-                        upd_doc = {
-                            "tallyExternalId": ext_id,
-                            "itemTallyExternalId": ext_id,
-                            "updatedAt": datetime.now(timezone.utc),
-                        }
-                        if norm_payload.get("quantity"):
-                            upd_doc["openingBalance"] = norm_payload.get("quantity")
-                            upd_doc["closingBalance"] = norm_payload.get("quantity")
-                        if norm_payload.get("rate"):
-                            upd_doc["openingRate"] = norm_payload.get("rate")
-                            upd_doc["closingRate"] = norm_payload.get("rate")
-                        if norm_payload.get("value"):
-                            upd_doc["openingValue"] = norm_payload.get("value")
-                            upd_doc["closingValue"] = norm_payload.get("value")
-                        c_col.update_many(q, {"$set": upd_doc})
-                except Exception as m_err:
-                    logger.debug(f"Direct MongoDB stock item update notice: {m_err}")
-        else:
-            success = False
-            error_msg = res.get("error") or res.get("message") or "Failed to create stock item in Tally."
-    finally:
-        loop.close()
+    res = run_async_tally_task(
+        lambda: importer_service.create_stock_item(norm_payload),
+        importer_service=importer_service,
+    )
+    if res.get("status") == "SUCCESS":
+        success = True
+        ext_id = res.get("tallyExternalId") or res.get("guid") or f"TALLY-{norm_payload.get('name')}"
+        result_data = {
+            "itemName": norm_payload.get("name"),
+            "tallyExternalId": ext_id,
+            "guid": ext_id,
+            "status": "SUCCESS"
+        }
+        from shared.config import get_settings
+        if get_settings().direct_mongo_sync_enabled:
+            try:
+                from shared.db.mongo_client import get_collection
+                s_name = norm_payload.get("name")
+                for c_name in ["stock_items", "items"]:
+                    c_col = get_collection(c_name)
+                    q = {"$or": [{"name": s_name}, {"itemName": s_name}]}
+                    if comp_id:
+                        q["companyId"] = comp_id
+                    upd_doc = {
+                        "tallyExternalId": ext_id,
+                        "itemTallyExternalId": ext_id,
+                        "updatedAt": datetime.now(timezone.utc),
+                    }
+                    if norm_payload.get("quantity"):
+                        upd_doc["openingBalance"] = norm_payload.get("quantity")
+                        upd_doc["closingBalance"] = norm_payload.get("quantity")
+                    if norm_payload.get("rate"):
+                        upd_doc["openingRate"] = norm_payload.get("rate")
+                        upd_doc["closingRate"] = norm_payload.get("rate")
+                    if norm_payload.get("value"):
+                        upd_doc["openingValue"] = norm_payload.get("value")
+                        upd_doc["closingValue"] = norm_payload.get("value")
+                    c_col.update_many(q, {"$set": upd_doc})
+            except Exception as m_err:
+                logger.debug(f"Direct MongoDB stock item update notice: {m_err}")
+    else:
+        success = False
+        error_msg = res.get("error") or res.get("message") or "Failed to create stock item in Tally."
 
     return norm_payload, success, result_data, error_msg
 
@@ -134,6 +132,8 @@ def execute_update_stock_item_command(
     comp_id: Optional[str],
     resolved_company: str,
     importer_service: Any,
+    active_host: Optional[str] = None,
+    active_port: Optional[int] = None,
 ) -> Tuple[Dict[str, Any], bool, Dict[str, Any], Optional[str]]:
     """
     Handles UPDATE_STOCK_ITEM / UPDATE_ITEM / ALTER_STOCK_ITEM remote commands.
@@ -141,6 +141,12 @@ def execute_update_stock_item_command(
     """
     norm_payload = dict(payload)
     norm_payload["target"] = "TALLY"
+    if active_host:
+        norm_payload["host"] = active_host
+        norm_payload["tally_host"] = active_host
+    if active_port:
+        norm_payload["port"] = active_port
+        norm_payload["tally_port"] = active_port
     norm_payload["companyId"] = comp_id
     norm_payload["company_name"] = resolved_company
     item_name = str(norm_payload.get("itemName") or norm_payload.get("name") or norm_payload.get("item_name") or "")
@@ -173,88 +179,86 @@ def execute_update_stock_item_command(
     result_data = {}
     error_msg = None
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        res = loop.run_until_complete(importer_service.update_stock_item(norm_payload))
-        if res.get("status") == "SUCCESS":
-            success = True
-            result_data = {
+    res = run_async_tally_task(
+        lambda: importer_service.update_stock_item(norm_payload),
+        importer_service=importer_service,
+    )
+    if res.get("status") == "SUCCESS":
+        success = True
+        result_data = {
+            "itemName": item_name,
+            "tallyExternalId": t_ext_id,
+            "status": "SUCCESS",
+            "updated": True
+        }
+
+        # Overwrite in MongoDB collections without duplicate
+        try:
+            now_dt = datetime.now(timezone.utc)
+            set_doc = {
+                "name": item_name,
                 "itemName": item_name,
-                "tallyExternalId": t_ext_id,
-                "status": "SUCCESS",
-                "updated": True
+                "tallyExternalId": t_ext_id or item_name,
+                "itemTallyExternalId": t_ext_id or item_name,
+                "closingBalance": qty_val,
+                "quantity": qty_val,
+                "closingRate": rate_val,
+                "rate": rate_val,
+                "closingValue": value_val,
+                "value": value_val,
+                "openingBalance": qty_val,
+                "openingRate": rate_val,
+                "openingValue": value_val,
+                "unit": unit_val,
+                "units": unit_val,
+                "uom": unit_val,
+                "unit_name": unit_val,
+                "baseUnits": unit_val,
+                "base_units": unit_val,
+                "hsnCode": hsn_val,
+                "hsn_code": hsn_val,
+                "hsn": hsn_val,
+                "godown": godown_val,
+                "batch": batch_val,
+                "company_name": resolved_company,
+                "updatedAt": now_dt,
+                "updated_at": now_dt.isoformat()
             }
+            if comp_id:
+                set_doc["companyId"] = comp_id
+                set_doc["cloud_company_id"] = str(comp_id)
 
-            # Overwrite in MongoDB collections without duplicate
-            try:
-                now_dt = datetime.now(timezone.utc)
-                set_doc = {
-                    "name": item_name,
-                    "itemName": item_name,
-                    "tallyExternalId": t_ext_id or item_name,
-                    "itemTallyExternalId": t_ext_id or item_name,
-                    "closingBalance": qty_val,
-                    "quantity": qty_val,
-                    "closingRate": rate_val,
-                    "rate": rate_val,
-                    "closingValue": value_val,
-                    "value": value_val,
-                    "openingBalance": qty_val,
-                    "openingRate": rate_val,
-                    "openingValue": value_val,
-                    "unit": unit_val,
-                    "units": unit_val,
-                    "uom": unit_val,
-                    "unit_name": unit_val,
-                    "baseUnits": unit_val,
-                    "base_units": unit_val,
-                    "hsnCode": hsn_val,
-                    "hsn_code": hsn_val,
-                    "hsn": hsn_val,
-                    "godown": godown_val,
-                    "batch": batch_val,
-                    "company_name": resolved_company,
-                    "updatedAt": now_dt,
-                    "updated_at": now_dt.isoformat()
-                }
-                if comp_id:
-                    set_doc["companyId"] = comp_id
-                    set_doc["cloud_company_id"] = str(comp_id)
+            from shared.config import get_settings
+            if get_settings().direct_mongo_sync_enabled:
+                from shared.db.mongo_client import get_collection
+                for col_name in ["stock_items", "stocks", "items", "stockbalances"]:
+                    col = get_collection(col_name)
+                    doc = None
+                    if t_ext_id:
+                        f1 = {"tallyExternalId": t_ext_id}
+                        if comp_id:
+                            f1["companyId"] = comp_id
+                        doc = col.find_one(f1)
+                    if not doc and item_name:
+                        f2 = {"$or": [{"itemName": item_name}, {"name": item_name}]}
+                        if comp_id:
+                            f2["companyId"] = comp_id
+                        doc = col.find_one(f2)
 
-                from shared.config import get_settings
-                if get_settings().direct_mongo_sync_enabled:
-                    from shared.db.mongo_client import get_collection
-                    for col_name in ["stock_items", "stocks", "items", "stockbalances"]:
-                        col = get_collection(col_name)
-                        doc = None
-                        if t_ext_id:
-                            f1 = {"tallyExternalId": t_ext_id}
-                            if comp_id:
-                                f1["companyId"] = comp_id
-                            doc = col.find_one(f1)
-                        if not doc and item_name:
-                            f2 = {"$or": [{"itemName": item_name}, {"name": item_name}]}
-                            if comp_id:
-                                f2["companyId"] = comp_id
-                            doc = col.find_one(f2)
+                    if doc:
+                        col.update_one({"_id": doc["_id"]}, {"$set": set_doc})
+                    else:
+                        upsert_filter = {"tallyExternalId": t_ext_id} if t_ext_id else {"itemName": item_name}
+                        if comp_id:
+                            upsert_filter["companyId"] = comp_id
+                        col.update_one(upsert_filter, {"$set": set_doc}, upsert=True)
 
-                        if doc:
-                            col.update_one({"_id": doc["_id"]}, {"$set": set_doc})
-                        else:
-                            upsert_filter = {"tallyExternalId": t_ext_id} if t_ext_id else {"itemName": item_name}
-                            if comp_id:
-                                upsert_filter["companyId"] = comp_id
-                            col.update_one(upsert_filter, {"$set": set_doc}, upsert=True)
-
-                    logger.info(f"Overwrote stock item '{item_name}' in MongoDB collections successfully without duplicate.")
-            except Exception as m_err:
-                logger.warning(f"MongoDB update notice for stock item '{item_name}': {m_err}")
-        else:
-            success = False
-            error_msg = res.get("error") or res.get("message") or "Failed to update stock item in Tally."
-    finally:
-        loop.close()
+                logger.info(f"Overwrote stock item '{item_name}' in MongoDB collections successfully without duplicate.")
+        except Exception as m_err:
+            logger.warning(f"MongoDB update notice for stock item '{item_name}': {m_err}")
+    else:
+        success = False
+        error_msg = res.get("error") or res.get("message") or "Failed to update stock item in Tally."
 
     return norm_payload, success, result_data, error_msg
 

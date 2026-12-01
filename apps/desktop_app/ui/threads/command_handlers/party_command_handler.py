@@ -1,7 +1,7 @@
-import asyncio
 from datetime import datetime, timezone
 from typing import Dict, Any, Tuple, Optional
 from shared.logging_config import get_logger
+from apps.desktop_app.ui.threads.command_handlers.async_runner import run_async_tally_task
 from apps.backend.adapters.tally.xml_builders.common import (
     is_bank_ledger_name,
     classify_safe_ledger_parent,
@@ -148,70 +148,68 @@ def execute_party_command(
     error_msg = None
     error_details = {}
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        res = loop.run_until_complete(importer_service.create_ledger(norm_payload))
-        if res.get("status") == "SUCCESS" or res.get("already_exists") or (res.get("error") and "already exists" in str(res.get("error")).lower()):
-            success = True
-            ext_id = res.get("tallyExternalId") or res.get("guid") or f"TALLY-{norm_payload.get('name')}"
-            result_data = {
-                "ledgerName": norm_payload.get("name"),
-                "partyName": norm_payload.get("name"),
-                "tallyExternalId": ext_id,
-                "guid": ext_id,
-                "status": "SUCCESS",
-                "already_exists": bool(res.get("already_exists"))
-            }
-            from shared.config import get_settings
-            if get_settings().direct_mongo_sync_enabled:
-                try:
-                    from shared.db.mongo_client import get_collection
-                    p_name = norm_payload.get("name")
-                    is_supp = "SUPPLIER" in p_type or "VENDOR" in p_type or "CREDITOR" in p_type
-                    is_bank = is_bank_ledger_name(p_name) or "BANK" in p_type
-                    if is_bank:
-                        col_names = ["banks", "ledgers"]
-                    elif is_supp:
-                        col_names = ["suppliers", "ledgers"]
-                    else:
-                        col_names = ["customers", "ledgers"]
+    res = run_async_tally_task(
+        lambda: importer_service.create_ledger(norm_payload),
+        importer_service=importer_service,
+    )
+    if res.get("status") == "SUCCESS" or res.get("already_exists") or (res.get("error") and "already exists" in str(res.get("error")).lower()):
+        success = True
+        ext_id = res.get("tallyExternalId") or res.get("guid") or f"TALLY-{norm_payload.get('name')}"
+        result_data = {
+            "ledgerName": norm_payload.get("name"),
+            "partyName": norm_payload.get("name"),
+            "tallyExternalId": ext_id,
+            "guid": ext_id,
+            "status": "SUCCESS",
+            "already_exists": bool(res.get("already_exists"))
+        }
+        from shared.config import get_settings
+        if get_settings().direct_mongo_sync_enabled:
+            try:
+                from shared.db.mongo_client import get_collection
+                p_name = norm_payload.get("name")
+                is_supp = "SUPPLIER" in p_type or "VENDOR" in p_type or "CREDITOR" in p_type
+                is_bank = is_bank_ledger_name(p_name) or "BANK" in p_type
+                if is_bank:
+                    col_names = ["banks", "ledgers"]
+                elif is_supp:
+                    col_names = ["suppliers", "ledgers"]
+                else:
+                    col_names = ["customers", "ledgers"]
 
-                    update_dict: Dict[str, Any] = {
-                        "tallyExternalId": ext_id,
-                        "updatedAt": datetime.now(timezone.utc),
-                    }
-                    if norm_payload.get("bankDetails"):
-                        update_dict["bankDetails"] = norm_payload["bankDetails"]
-                    if norm_payload.get("parent"):
-                        update_dict["parent"] = norm_payload["parent"]
+                update_dict: Dict[str, Any] = {
+                    "tallyExternalId": ext_id,
+                    "updatedAt": datetime.now(timezone.utc),
+                }
+                if norm_payload.get("bankDetails"):
+                    update_dict["bankDetails"] = norm_payload["bankDetails"]
+                if norm_payload.get("parent"):
+                    update_dict["parent"] = norm_payload["parent"]
 
-                    for c_name in col_names:
-                        c_col = get_collection(c_name)
-                        q = {"name": p_name}
-                        if comp_id:
-                            q["companyId"] = comp_id
-                        c_col.update_many(q, {"$set": update_dict})
-                except Exception as m_err:
-                    logger.debug(f"Direct MongoDB party update notice: {m_err}")
-        else:
-            success = False
-            error_msg = res.get("error") or res.get("message") or "Failed to create party/ledger in Tally."
-            error_details = {
-                "voucher_type": norm_payload["voucher_type"],
-                "voucher_number": "N/A",
-                "company": norm_payload.get("company_name") or resolved_company,
-                "party": norm_payload.get("name") or "N/A",
-                "amount": norm_payload["opening_balance"],
-                "date": "N/A",
-                "reason": error_msg,
-                "action": "Check if party name already exists or if Tally Prime is accessible.",
-                "technical_error": error_msg,
-                "cmd_id": cmd_id,
-                "cmd_type": cmd_type
-            }
-    finally:
-        loop.close()
+                for c_name in col_names:
+                    c_col = get_collection(c_name)
+                    q = {"name": p_name}
+                    if comp_id:
+                        q["companyId"] = comp_id
+                    c_col.update_many(q, {"$set": update_dict})
+            except Exception as m_err:
+                logger.debug(f"Direct MongoDB party update notice: {m_err}")
+    else:
+        success = False
+        error_msg = res.get("error") or res.get("message") or "Failed to create party/ledger in Tally."
+        error_details = {
+            "voucher_type": norm_payload["voucher_type"],
+            "voucher_number": "N/A",
+            "company": norm_payload.get("company_name") or resolved_company,
+            "party": norm_payload.get("name") or "N/A",
+            "amount": norm_payload["opening_balance"],
+            "date": "N/A",
+            "reason": error_msg,
+            "action": "Check if party name already exists or if Tally Prime is accessible.",
+            "technical_error": error_msg,
+            "cmd_id": cmd_id,
+            "cmd_type": cmd_type
+        }
 
     return norm_payload, success, result_data, error_msg, error_details
 

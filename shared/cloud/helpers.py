@@ -1,3 +1,5 @@
+import os
+import threading
 import uuid
 
 import json
@@ -88,6 +90,7 @@ AUTH_SESSION_FILE = _get_writable_data_file("auth_session.json")
 DEVICE_CONFIG_FILE = _get_writable_data_file("device_id.json")
 
 SYNC_CHECKPOINTS_FILE = _get_writable_data_file("sync_checkpoints.json")
+_CHECKPOINT_LOCK = threading.RLock()
 
 
 
@@ -99,44 +102,41 @@ def _normalize_checkpoint_key(key: str) -> str:
 
 
 
+def _write_checkpoints_atomic(all_cps: Dict[str, Any]) -> None:
+    SYNC_CHECKPOINTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = SYNC_CHECKPOINTS_FILE.with_suffix(".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(all_cps, f, indent=2)
+    os.replace(tmp_path, SYNC_CHECKPOINTS_FILE)
+
+
 def get_all_local_checkpoints() -> Dict[str, Any]:
-
     """Retrieves all persisted local sync checkpoints without touching MongoDB."""
-
-    target = SYNC_CHECKPOINTS_FILE
-
-    if not target.exists() and Path("data/sync_checkpoints.json").exists():
-
-        target = Path("data/sync_checkpoints.json")
-
-    if target.exists():
-
-        try:
-
-            with open(target, "r", encoding="utf-8") as f:
-
-                data = json.load(f)
-
-                if isinstance(data, dict):
-
-                    return data
-
-        except Exception as exc:
-
-            logger.debug(f"Error reading sync checkpoints file: {exc}")
-
-    return {}
+    with _CHECKPOINT_LOCK:
+        target = SYNC_CHECKPOINTS_FILE
+        if not target.exists() and Path("data/sync_checkpoints.json").exists():
+            target = Path("data/sync_checkpoints.json")
+        if target.exists():
+            try:
+                with open(target, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        return data
+            except Exception as exc:
+                logger.debug(f"Error reading sync checkpoints file: {exc}")
+        return {}
 
 
 def clear_all_local_checkpoints() -> None:
     """Removes and clears all sync checkpoint files from disk across all candidate paths."""
-    for p in (SYNC_CHECKPOINTS_FILE, Path("data/sync_checkpoints.json"), Path("data") / "sync_checkpoints.json"):
-        try:
-            if p.exists():
-                p.unlink()
-                logger.info(f"Unlinked sync checkpoints file: {p}")
-        except Exception as exc:
-            logger.debug(f"Error unlinking checkpoint file {p}: {exc}")
+    with _CHECKPOINT_LOCK:
+        for p in (SYNC_CHECKPOINTS_FILE, Path("data/sync_checkpoints.json"), Path("data") / "sync_checkpoints.json"):
+            try:
+                if p.exists():
+                    p.unlink()
+                    logger.info(f"Unlinked sync checkpoints file: {p}")
+            except Exception as exc:
+                logger.debug(f"Error unlinking checkpoint file {p}: {exc}")
 
 
 
@@ -216,78 +216,77 @@ def set_local_checkpoint(
     """
     if not company_key and not company_name and not cloud_company_id:
         return
-    primary_key = str(cloud_company_id or company_key or company_name).strip()
-    all_cps = get_all_local_checkpoints()
+    with _CHECKPOINT_LOCK:
+        primary_key = str(cloud_company_id or company_key or company_name).strip()
+        all_cps = get_all_local_checkpoints()
 
-    # Collect all candidate keys that represent this company
-    candidate_keys = [k for k in [
-        primary_key,
-        str(company_key).strip() if company_key else None,
-        str(company_name).strip() if company_name else None,
-        str(cloud_company_id).strip() if cloud_company_id else None
-    ] if k]
+        # Collect all candidate keys that represent this company
+        candidate_keys = [k for k in [
+            primary_key,
+            str(company_key).strip() if company_key else None,
+            str(company_name).strip() if company_name else None,
+            str(cloud_company_id).strip() if cloud_company_id else None
+        ] if k]
 
-    existing = get_local_checkpoint(primary_key) or {}
-    if not existing:
-        for ck in candidate_keys:
-            cand = get_local_checkpoint(ck)
-            if cand:
-                existing = cand
-                break
-    updated_cp = dict(existing)
-
-    # CRITICAL: Preserve date configuration fields from ANY candidate entry in all_cps
-    # This prevents set_local_checkpoint from erasing user-configured sync dates when sync finishes!
-    for ck in candidate_keys:
-        cand = all_cps.get(ck)
-        if isinstance(cand, dict):
-            for field in ("sync_from_date", "sync_to_date", "financial_year", "date_configured", "last_synced_from_date", "last_synced_to_date"):
-                if field in cand and cand[field] is not None and not updated_cp.get(field):
-                    updated_cp[field] = cand[field]
-
-    # If date_configured is still not found, search all_cps by company_name
-    if not updated_cp.get("date_configured") and company_name:
-        for k, v in all_cps.items():
-            if isinstance(v, dict) and v.get("date_configured"):
-                c_name = str(v.get("company_name", "")).strip().lower()
-                if c_name == company_name.strip().lower():
-                    for field in ("sync_from_date", "sync_to_date", "financial_year", "date_configured", "last_synced_from_date", "last_synced_to_date"):
-                        if field in v and v[field] is not None and not updated_cp.get(field):
-                            updated_cp[field] = v[field]
+        existing = get_local_checkpoint(primary_key) or {}
+        if not existing:
+            for ck in candidate_keys:
+                cand = get_local_checkpoint(ck)
+                if cand:
+                    existing = cand
                     break
+        updated_cp = dict(existing)
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    updated_cp["updated_at"] = now_iso
-    updated_cp["status"] = status
-    if last_alter_id > 0 or "last_alter_id" not in updated_cp:
-        updated_cp["last_alter_id"] = max(last_alter_id, updated_cp.get("last_alter_id", 0))
-    if force_voucher_alter_reset:
-        updated_cp["last_voucher_alter_id"] = 0
-    elif last_voucher_alter_id > 0 or "last_voucher_alter_id" not in updated_cp:
-        updated_cp["last_voucher_alter_id"] = max(last_voucher_alter_id, updated_cp.get("last_voucher_alter_id", 0))
-    if stats:
-        updated_cp["stats"] = stats
-    if company_name:
-        updated_cp["company_name"] = company_name
-    if cloud_company_id:
-        updated_cp["cloud_company_id"] = cloud_company_id
-    if last_synced_from_date:
-        updated_cp["last_synced_from_date"] = str(last_synced_from_date)
-    if last_synced_to_date:
-        updated_cp["last_synced_to_date"] = str(last_synced_to_date)
+        # CRITICAL: Preserve date configuration fields from ANY candidate entry in all_cps
+        # This prevents set_local_checkpoint from erasing user-configured sync dates when sync finishes!
+        for ck in candidate_keys:
+            cand = all_cps.get(ck)
+            if isinstance(cand, dict):
+                for field in ("sync_from_date", "sync_to_date", "financial_year", "date_configured", "last_synced_from_date", "last_synced_to_date"):
+                    if field in cand and cand[field] is not None and not updated_cp.get(field):
+                        updated_cp[field] = cand[field]
 
-    all_cps[primary_key] = updated_cp
-    if company_name and company_name != primary_key:
-        all_cps[company_name] = updated_cp
-    if cloud_company_id and cloud_company_id != primary_key:
-        all_cps[cloud_company_id] = updated_cp
+        # If date_configured is still not found, search all_cps by company_name
+        if not updated_cp.get("date_configured") and company_name:
+            for k, v in all_cps.items():
+                if isinstance(v, dict) and v.get("date_configured"):
+                    c_name = str(v.get("company_name", "")).strip().lower()
+                    if c_name == company_name.strip().lower():
+                        for field in ("sync_from_date", "sync_to_date", "financial_year", "date_configured", "last_synced_from_date", "last_synced_to_date"):
+                            if field in v and v[field] is not None and not updated_cp.get(field):
+                                updated_cp[field] = v[field]
+                        break
 
-    try:
-        SYNC_CHECKPOINTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(SYNC_CHECKPOINTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(all_cps, f, indent=2)
-    except Exception as exc:
-        logger.warning(f"Could not persist sync checkpoint: {exc}")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated_cp["updated_at"] = now_iso
+        updated_cp["status"] = status
+        if last_alter_id > 0 or "last_alter_id" not in updated_cp:
+            updated_cp["last_alter_id"] = max(last_alter_id, updated_cp.get("last_alter_id", 0))
+        if force_voucher_alter_reset:
+            updated_cp["last_voucher_alter_id"] = 0
+        elif last_voucher_alter_id > 0 or "last_voucher_alter_id" not in updated_cp:
+            updated_cp["last_voucher_alter_id"] = max(last_voucher_alter_id, updated_cp.get("last_voucher_alter_id", 0))
+        if stats:
+            updated_cp["stats"] = stats
+        if company_name:
+            updated_cp["company_name"] = company_name
+        if cloud_company_id:
+            updated_cp["cloud_company_id"] = cloud_company_id
+        if last_synced_from_date:
+            updated_cp["last_synced_from_date"] = str(last_synced_from_date)
+        if last_synced_to_date:
+            updated_cp["last_synced_to_date"] = str(last_synced_to_date)
+
+        all_cps[primary_key] = updated_cp
+        if company_name and company_name != primary_key:
+            all_cps[company_name] = updated_cp
+        if cloud_company_id and cloud_company_id != primary_key:
+            all_cps[cloud_company_id] = updated_cp
+
+        try:
+            _write_checkpoints_atomic(all_cps)
+        except Exception as exc:
+            logger.warning(f"Could not persist sync checkpoint: {exc}")
 
 
 def get_company_sync_dates(company_key: str) -> Tuple[Optional[str], Optional[str], bool]:
@@ -329,63 +328,62 @@ def save_company_sync_dates(
     """Persists sync date range (from_date, to_date) into company checkpoint."""
     if not company_key and not company_name:
         return
-    primary_key = str(company_key or company_name).strip()
-    all_cps = get_all_local_checkpoints()
+    with _CHECKPOINT_LOCK:
+        primary_key = str(company_key or company_name).strip()
+        all_cps = get_all_local_checkpoints()
 
-    # Look up existing checkpoint across candidate keys
-    candidate_keys = [k for k in [
-        primary_key,
-        str(company_key).strip() if company_key else None,
-        str(company_name).strip() if company_name else None,
-        str(cloud_company_id).strip() if cloud_company_id else None
-    ] if k]
+        # Look up existing checkpoint across candidate keys
+        candidate_keys = [k for k in [
+            primary_key,
+            str(company_key).strip() if company_key else None,
+            str(company_name).strip() if company_name else None,
+            str(cloud_company_id).strip() if cloud_company_id else None
+        ] if k]
 
-    existing = {}
-    for ck in candidate_keys:
-        cand = all_cps.get(ck)
-        if isinstance(cand, dict) and cand:
-            existing = dict(cand)
-            break
-    if not existing:
-        existing = get_local_checkpoint(primary_key) or {}
-    updated_cp = dict(existing)
-
-    updated_cp["sync_from_date"] = from_date
-    updated_cp["sync_to_date"] = to_date
-    if fy_label:
-        updated_cp["financial_year"] = fy_label
-    updated_cp["date_configured"] = True
-    if company_name:
-        updated_cp["company_name"] = company_name
-
-    # Try to resolve cloud_company_id if not explicitly provided
-    resolved_cloud_id = cloud_company_id or updated_cp.get("cloud_company_id") or ""
-    if not resolved_cloud_id:
+        existing = {}
         for ck in candidate_keys:
             cand = all_cps.get(ck)
-            if isinstance(cand, dict) and cand.get("cloud_company_id"):
-                resolved_cloud_id = str(cand["cloud_company_id"]).strip()
+            if isinstance(cand, dict) and cand:
+                existing = dict(cand)
                 break
-    if resolved_cloud_id:
-        updated_cp["cloud_company_id"] = resolved_cloud_id
+        if not existing:
+            existing = get_local_checkpoint(primary_key) or {}
+        updated_cp = dict(existing)
 
-    # Reset voucher alter id checkpoint so vouchers for the newly selected date range are fully extracted
-    if reset_voucher_checkpoint:
-        updated_cp["last_voucher_alter_id"] = 0
+        updated_cp["sync_from_date"] = from_date
+        updated_cp["sync_to_date"] = to_date
+        if fy_label:
+            updated_cp["financial_year"] = fy_label
+        updated_cp["date_configured"] = True
+        if company_name:
+            updated_cp["company_name"] = company_name
 
-    all_cps[primary_key] = updated_cp
-    if company_name and company_name != primary_key:
-        all_cps[company_name] = updated_cp
-    if resolved_cloud_id and resolved_cloud_id != primary_key:
-        all_cps[resolved_cloud_id] = updated_cp
+        # Try to resolve cloud_company_id if not explicitly provided
+        resolved_cloud_id = cloud_company_id or updated_cp.get("cloud_company_id") or ""
+        if not resolved_cloud_id:
+            for ck in candidate_keys:
+                cand = all_cps.get(ck)
+                if isinstance(cand, dict) and cand.get("cloud_company_id"):
+                    resolved_cloud_id = str(cand["cloud_company_id"]).strip()
+                    break
+        if resolved_cloud_id:
+            updated_cp["cloud_company_id"] = resolved_cloud_id
 
-    try:
-        SYNC_CHECKPOINTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(SYNC_CHECKPOINTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(all_cps, f, indent=2)
-        logger.info(f"Saved sync dates for '{primary_key}': {from_date} -> {to_date} ({fy_label})")
-    except Exception as exc:
-        logger.error(f"Failed to persist company sync dates: {exc}")
+        # Reset voucher alter id checkpoint so vouchers for the newly selected date range are fully extracted
+        if reset_voucher_checkpoint:
+            updated_cp["last_voucher_alter_id"] = 0
+
+        all_cps[primary_key] = updated_cp
+        if company_name and company_name != primary_key:
+            all_cps[company_name] = updated_cp
+        if resolved_cloud_id and resolved_cloud_id != primary_key:
+            all_cps[resolved_cloud_id] = updated_cp
+
+        try:
+            _write_checkpoints_atomic(all_cps)
+            logger.info(f"Saved sync dates for '{primary_key}': {from_date} -> {to_date} ({fy_label})")
+        except Exception as exc:
+            logger.error(f"Failed to persist company sync dates: {exc}")
 
 def format_to_tally_date(date_str: Optional[str]) -> str:
 

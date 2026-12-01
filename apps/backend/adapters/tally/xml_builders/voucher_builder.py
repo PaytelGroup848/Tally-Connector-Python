@@ -335,7 +335,8 @@ def _extract_company_name(voucher_data: dict[str, Any]) -> str:
             return cleaned
 
     comp_id = voucher_data.get("companyId") or voucher_data.get("company_id") or voucher_data.get("company_guid")
-    if comp_id:
+    from shared.config import get_settings
+    if comp_id and get_settings().direct_mongo_sync_enabled:
         try:
             from bson import ObjectId
 
@@ -388,6 +389,10 @@ def _lookup_party_master_gstin(company_name: str, party_name: str) -> tuple[str 
     key = (company_name or "", party_name.strip().lower())
     if key in _PARTY_MASTER_GSTIN_CACHE:
         return _PARTY_MASTER_GSTIN_CACHE[key]
+    from shared.config import get_settings
+    if not get_settings().direct_mongo_sync_enabled:
+        _PARTY_MASTER_GSTIN_CACHE[key] = (None, None, None)
+        return None, None, None
     try:
         from shared.db.mongo_client import get_mongo_db
         db = get_mongo_db()
@@ -429,6 +434,11 @@ def _lookup_company_gstin_and_state(company_name: str) -> tuple[str | None, str 
     key = company_name.strip().lower()
     if key in _COMPANY_MASTER_GST_CACHE:
         return _COMPANY_MASTER_GST_CACHE[key]
+
+    from shared.config import get_settings
+    if not get_settings().direct_mongo_sync_enabled:
+        _COMPANY_MASTER_GST_CACHE[key] = (None, None)
+        return None, None
 
     try:
         from shared.db.mongo_client import get_mongo_db
@@ -703,6 +713,11 @@ def _lookup_item_master_unit(company_name: str, item_name: str) -> str | None:
     if key in _ITEM_MASTER_UNIT_CACHE:
         return _ITEM_MASTER_UNIT_CACHE[key]
 
+    from shared.config import get_settings
+    if not get_settings().direct_mongo_sync_enabled:
+        _ITEM_MASTER_UNIT_CACHE[key] = None
+        return None
+
     try:
         from shared.db.mongo_client import get_mongo_db
         db = get_mongo_db()
@@ -751,6 +766,11 @@ def _lookup_item_master_hsn(company_name: str, item_name: str) -> str | None:
     key = (company_name or "", item_name.strip().lower())
     if key in _ITEM_MASTER_HSN_CACHE:
         return _ITEM_MASTER_HSN_CACHE[key]
+
+    from shared.config import get_settings
+    if not get_settings().direct_mongo_sync_enabled:
+        _ITEM_MASTER_HSN_CACHE[key] = None
+        return None
 
     try:
         from shared.db.mongo_client import get_mongo_db

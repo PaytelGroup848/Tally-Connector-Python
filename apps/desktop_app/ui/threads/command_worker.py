@@ -2,7 +2,6 @@
 
 # pyright: reportGeneralTypeIssues=false
 import time
-import asyncio
 import threading
 import os
 import platform
@@ -16,6 +15,7 @@ from shared.repositories.activity_history_repository import activity_history_rep
 from shared.repositories.voucher_queue_repository import voucher_queue_repo
 from apps.backend.services.importer_service import ImporterService
 from apps.desktop_app.ui.threads.command_handlers import (
+    run_async_tally_task,
     execute_voucher_command,
     execute_party_command,
     execute_create_stock_item_command,
@@ -45,6 +45,7 @@ class RemoteCommandWorker(QThread):
         self.poll_interval = poll_interval_seconds
         self._is_running = True
         self._stop_event = threading.Event()
+        self._exec_lock = threading.Lock()
         self._heartbeat_thread: Optional[threading.Thread] = None
         self.importer_service = ImporterService()
         self.last_heartbeat_time: float = 0.0
@@ -111,8 +112,15 @@ class RemoteCommandWorker(QThread):
             self._heartbeat_thread.join(timeout=1.0)
 
     def _poll_and_execute_commands(self):
+        with self._exec_lock:
+            self._poll_and_execute_commands_locked()
+
+    def _poll_and_execute_commands_locked(self):
         ok, msg, commands = cloud_auth_service.get_pending_commands()
-        if not ok or not commands:
+        if not ok:
+            logger.warning(f"Failed to poll remote commands from Cloud: {msg}")
+            return
+        if not commands:
             return
 
         logger.info(f"Received {len(commands)} remote commands from Cloud.")
@@ -124,34 +132,50 @@ class RemoteCommandWorker(QThread):
         for cmd in commands:
             if not self._is_running:
                 break
-            cmd_id = cmd.get("id") or str(cmd.get("_id"))
+            raw_cmd_id = cmd.get("id") or cmd.get("_id") or cmd.get("commandId") or cmd.get("command_id")
+            if not raw_cmd_id:
+                logger.warning("Skipping remote command with missing command ID.")
+                continue
+            cmd_id = str(raw_cmd_id)
             cmd_type = cmd.get("type", "UNKNOWN")
             payload = cmd.get("payload") or {}
 
             # Strict Multi-Tenant Isolation
             cmd_org = cmd.get("organizationId") or cmd.get("organization_id") or payload.get("organizationId") or payload.get("organization_id")
             if cmd_org and curr_org and str(cmd_org) != str(curr_org):
-                logger.info(f"Skipping command #{cmd_id}: organizationId mismatch (cmd={cmd_org}, active={curr_org})")
+                logger.warning(f"Skipping command #{cmd_id}: organizationId mismatch (cmd={cmd_org}, active={curr_org})")
                 continue
 
             cmd_dev = cmd.get("deviceId") or cmd.get("device_id") or payload.get("deviceId") or payload.get("device_id")
             if cmd_dev and curr_dev and str(cmd_dev) != str(curr_dev):
-                # Don't drop commands created from web browser, without hardware binding, or for the same host PC
+                # Accept web-originated commands, same-host commands, and same-org commands lacking explicit target host
                 cmd_dev_name = str(
                     cmd.get("deviceName") or cmd.get("device_name")
                     or payload.get("deviceName") or payload.get("device_name") or ""
                 ).strip().lower()
                 is_same_host = bool(local_hostname and cmd_dev_name and cmd_dev_name == local_hostname)
-                if not is_same_host and str(cmd_dev).strip().lower() not in ("web", "browser", "portal", "cloud", "all", "none", "", "null", "undefined"):
-                    logger.warning(f"Skipping command #{cmd_id}: deviceId mismatch (cmd={cmd_dev}, active={curr_dev})")
-                    continue
+                is_web_origin = str(cmd_dev).strip().lower() in ("web", "browser", "portal", "cloud", "all", "none", "", "null", "undefined")
+                if not is_same_host and not is_web_origin:
+                    if cmd_dev_name:
+                        logger.warning(
+                            f"Skipping command #{cmd_id}: targeted at different host '{cmd_dev_name}' (local='{local_hostname}', cmd_dev={cmd_dev})"
+                        )
+                        continue
+                    same_org = bool(not cmd_org or not curr_org or str(cmd_org) == str(curr_org))
+                    if not same_org:
+                        logger.warning(f"Skipping command #{cmd_id}: deviceId mismatch (cmd={cmd_dev}, active={curr_dev})")
+                        continue
+                    logger.info(
+                        f"Accepting same-org command #{cmd_id} with legacy/unlabeled deviceId={cmd_dev} on active device={curr_dev}"
+                    )
 
             cmd_email = cmd.get("email") or cmd.get("userEmail") or payload.get("email") or payload.get("userEmail")
             if cmd_email and curr_email and str(cmd_email).strip().lower() != str(curr_email).strip().lower():
-                # Allow teammates in the same organization
-                if not (cmd_org and curr_org and str(cmd_org) == str(curr_org)):
-                    logger.info(f"Skipping command #{cmd_id}: email mismatch (cmd={cmd_email}, active={curr_email})")
-                    continue
+                # Commands returned by GET /commands are already org-scoped on the server;
+                # allow web portal teammates / different login emails unless organizationId explicitly mismatched above.
+                logger.info(
+                    f"Accepting org-scoped command #{cmd_id} from web user '{cmd_email}' on connector '{curr_email}'"
+                )
 
             self.command_received.emit(cmd_id, cmd_type)
             logger.info(f"Processing command #{cmd_id} [{cmd_type}]...")
@@ -523,6 +547,8 @@ class RemoteCommandWorker(QThread):
                         comp_id=comp_id,
                         resolved_company=resolved_company,
                         importer_service=self.importer_service,
+                        active_host=active_host,
+                        active_port=active_port,
                     )
 
                 elif cmd_type == "DELETE_VOUCHER":
@@ -618,12 +644,14 @@ class RemoteCommandWorker(QThread):
                 }
             }
 
-            cloud_auth_service.send_command_result(
+            ok_res, res_msg, _ = cloud_auth_service.send_command_result(
                 command_id=cmd_id,
                 status=status_str,
                 result=result_payload,
                 error_message=error_msg
             )
+            if not ok_res:
+                logger.error(f"Failed to report command #{cmd_id} ({status_str}) result to Cloud: {res_msg}")
 
             from shared.config import get_settings
             if get_settings().direct_mongo_sync_enabled:
@@ -653,6 +681,14 @@ class RemoteCommandWorker(QThread):
         Periodically inspects open companies in Tally Prime and executes any
         pending vouchers whose target company is currently open.
         """
+        if not self._exec_lock.acquire(blocking=False):
+            return
+        try:
+            self._drain_pending_voucher_queue_locked()
+        finally:
+            self._exec_lock.release()
+
+    def _drain_pending_voucher_queue_locked(self):
         curr_org = getattr(cloud_auth_service, "organization_id", None) or (cloud_auth_service.current_user or {}).get("organizationId")
         curr_email = getattr(cloud_auth_service, "email", None) or (cloud_auth_service.current_user or {}).get("email")
         curr_dev = getattr(cloud_auth_service, "device_id", None) or getattr(self.settings, "device_id", "")
@@ -664,11 +700,10 @@ class RemoteCommandWorker(QThread):
         from shared.connection_config import resolve_active_tally_port
         drain_host, drain_port = resolve_active_tally_port()
 
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
         try:
-            is_online, _, open_companies = loop.run_until_complete(
-                self.importer_service.tally_importer.check_tally_company_status(drain_host, drain_port, "")
+            is_online, _, open_companies = run_async_tally_task(
+                lambda: self.importer_service.tally_importer.check_tally_company_status(drain_host, drain_port, ""),
+                importer_service=self.importer_service,
             )
             if not is_online or not open_companies:
                 return
@@ -687,7 +722,7 @@ class RemoteCommandWorker(QThread):
                 cmd_id = str(item.get("cmd_id") or "")
                 if not cmd_id:
                     continue
-                payload: dict = item.get("payload") or {}
+                payload: dict = dict(item.get("payload") or {})
                 payload["host"] = drain_host
                 payload["port"] = drain_port
                 payload["tally_host"] = drain_host
@@ -695,17 +730,22 @@ class RemoteCommandWorker(QThread):
                 cmd_type = str(item.get("cmd_type", "CREATE_VOUCHER"))
                 logger.info(f"Draining pending voucher #{cmd_id} for newly opened company '{target_comp}' on {drain_host}:{drain_port}...")
 
-                res = loop.run_until_complete(self.importer_service.import_voucher(payload))
+                res = run_async_tally_task(
+                    lambda p=payload: self.importer_service.import_voucher(p),
+                    importer_service=self.importer_service,
+                )
                 if res.get("status") == "SUCCESS":
                     v_num = str(res.get("voucher_number") or "SUCCESS")
                     v_ext = res.get("tallyExternalId") or res.get("guid") or v_num
                     voucher_queue_repo.mark_voucher_completed(cmd_id, v_num)
-                    cloud_auth_service.send_command_result(
+                    ok_res, res_msg, _ = cloud_auth_service.send_command_result(
                         command_id=cmd_id,
                         status="DONE",
                         result={"status": "SUCCESS", "tallyVoucherNumber": v_num, "tallyExternalId": v_ext, "guid": v_ext},
                         error_message=None
                     )
+                    if not ok_res:
+                        logger.error(f"Failed to report drained voucher #{cmd_id} DONE result to Cloud: {res_msg}")
                     d_amt: float = 0.0
                     try:
                         raw_d_amt = payload.get("amount")
@@ -741,12 +781,14 @@ class RemoteCommandWorker(QThread):
                     voucher_queue_repo.mark_voucher_attempt(cmd_id, str(res.get("reason", "Company not ready")))
                 else:
                     voucher_queue_repo.mark_voucher_failed(cmd_id, str(res.get("reason", "Tally rejected")))
-                    cloud_auth_service.send_command_result(
+                    ok_res, res_msg, _ = cloud_auth_service.send_command_result(
                         command_id=cmd_id,
                         status="FAILED",
                         result={"failed": True, "reason": res.get("reason")},
                         error_message=res.get("error")
                     )
+                    if not ok_res:
+                        logger.error(f"Failed to report drained voucher #{cmd_id} FAILED result to Cloud: {res_msg}")
                     d_err_amt: float = 0.0
                     try:
                         raw_err_amt = payload.get("amount")
@@ -779,7 +821,5 @@ class RemoteCommandWorker(QThread):
                         res.get("diagnostic") or {}
                     )
         except Exception as drain_err:
-            logger.debug(f"Queue drain error: {drain_err}")
-        finally:
-            loop.close()
+            logger.warning(f"Queue drain error: {drain_err}")
 

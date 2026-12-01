@@ -401,7 +401,7 @@ class TallyImporter:
             loaded = any(target == name.lower() or target in name.lower() or name.lower() in target for name in open_names)
             return True, loaded, open_names
         except Exception as exc:
-            logger.debug(f"Error checking Tally company status: {exc}")
+            logger.warning(f"Error checking Tally company status at {host}:{port}: {exc}")
             return False, False, []
 
     async def ensure_ledger(

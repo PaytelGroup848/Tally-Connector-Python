@@ -1,3 +1,4 @@
+import time
 import httpx
 from typing import Dict, Any, Optional, Tuple, List
 from datetime import datetime, timezone
@@ -69,6 +70,7 @@ class CloudCommandClient:
                 return True, msg, commands_list
             else:
                 err_msg = self._extract_error_message(res, data, "Failed to retrieve pending commands")
+                logger.warning(f"Pending commands request rejected (HTTP {res.status_code}): {err_msg}")
                 return False, err_msg, []
         except Exception as exc:
             logger.error(f"Error fetching commands: {exc}")
@@ -107,28 +109,41 @@ class CloudCommandClient:
         if error_message and str(error_message).strip():
             payload["errorMessage"] = str(error_message).strip()
         headers = {"Authorization": f"Bearer {self.access_token}", "Content-Type": "application/json"}
-        try:
-            client = self._get_client(15.0)
-            res = client.post(url, json=payload, headers=headers)
-            data = res.json() if res.text else {}
+        last_err = "Failed to send command result"
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                client = self._get_client(15.0)
+                res = client.post(url, json=payload, headers=headers)
+                data = res.json() if res.text else {}
 
-            if res.status_code == 401 and self.refresh_token_val:
-                refreshed, _ = self.refresh_token()
-                if refreshed and self.access_token:
-                    headers["Authorization"] = f"Bearer {self.access_token}"
-                    res = client.post(url, json=payload, headers=headers)
-                    data = res.json() if res.text else {}
+                if res.status_code == 401 and self.refresh_token_val:
+                    refreshed, _ = self.refresh_token()
+                    if refreshed and self.access_token:
+                        headers["Authorization"] = f"Bearer {self.access_token}"
+                        res = client.post(url, json=payload, headers=headers)
+                        data = res.json() if res.text else {}
 
-            if res.status_code == 200 or data.get("success") is True:
-                resp_data = data.get("data") or data
-                msg = data.get("message", "Command result recorded.")
-                return True, msg, resp_data
-            else:
-                err_msg = self._extract_error_message(res, data, "Failed to send command result")
-                return False, err_msg, {}
-        except Exception as exc:
-            logger.error(f"Error sending command result: {exc}")
-            return False, f"Connection error sending command result: {exc}", {}
+                if res.status_code in (200, 201) or data.get("success") is True:
+                    resp_data = data.get("data") or data
+                    msg = data.get("message", "Command result recorded.")
+                    return True, msg, resp_data
+
+                last_err = self._extract_error_message(res, data, "Failed to send command result")
+                logger.warning(
+                    f"Command result rejected for #{command_id} (status={status.upper()}, HTTP {res.status_code}, attempt {attempt}/{max_attempts}): {last_err}"
+                )
+                if res.status_code < 500:
+                    return False, last_err, {}
+            except Exception as exc:
+                last_err = f"Connection error sending command result: {exc}"
+                logger.warning(f"Error sending command result for #{command_id} (attempt {attempt}/{max_attempts}): {exc}")
+
+            if attempt < max_attempts:
+                time.sleep(0.5 * attempt)
+
+        logger.error(f"Giving up reporting command #{command_id} ({status.upper()}) after {max_attempts} attempts: {last_err}")
+        return False, last_err, {}
 
     def get_remote_config(self) -> Tuple[bool, str, Dict[str, Any]]:
         """Fetches dynamic connector configuration from Cloud Server (GET /config)."""

@@ -16,20 +16,14 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
 from bson import ObjectId
 
+from shared.cloud.helpers import _get_writable_data_file
 from shared.db.mongo_client import get_collection
 from shared.logging_config import get_logger
 
 logger = get_logger("app.repositories.voucher_queue")
 
 def _get_queue_cache_file() -> Path:
-    p = Path("data/pending_vouchers.json")
-    try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        return p
-    except Exception:
-        fallback = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CtrlBooks" / "data" / "pending_vouchers.json"
-        fallback.parent.mkdir(parents=True, exist_ok=True)
-        return fallback
+    return _get_writable_data_file("pending_vouchers.json")
 
 QUEUE_CACHE_FILE = _get_queue_cache_file()
 

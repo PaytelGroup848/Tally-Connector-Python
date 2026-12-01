@@ -3,7 +3,9 @@
 import httpx
 import time
 import asyncio
-from typing import Tuple, Optional, Dict
+import threading
+import weakref
+from typing import Tuple, Optional, Dict, Any
 from shared.exceptions import ValidationError
 from shared.logging_config import get_logger
 
@@ -17,13 +19,54 @@ class TallyClient:
         self._client: Optional[httpx.Client] = None
         self._async_client: Optional[httpx.AsyncClient] = None
         self._locks: Dict[str, asyncio.Lock] = {}
+        self._state_lock = threading.Lock()
+        self._loop_clients: Dict[int, Tuple[Optional[weakref.ReferenceType[Any]], httpx.AsyncClient]] = {}
+        self._loop_locks: Dict[int, Tuple[Optional[weakref.ReferenceType[Any]], Dict[str, asyncio.Lock]]] = {}
+
+    def _prune_closed_loops_locked(self) -> None:
+        dead_client_keys = [
+            lid for lid, (lref, _) in self._loop_clients.items()
+            if (lref is not None and (lref() is None or lref().is_closed()))
+        ]
+        for lid in dead_client_keys:
+            self._loop_clients.pop(lid, None)
+
+        dead_lock_keys = [
+            lid for lid, (lref, _) in self._loop_locks.items()
+            if (lref is not None and (lref() is None or lref().is_closed()))
+        ]
+        for lid in dead_lock_keys:
+            self._loop_locks.pop(lid, None)
+
+    @staticmethod
+    def _make_loop_ref(loop: asyncio.AbstractEventLoop) -> Optional[weakref.ReferenceType[Any]]:
+        try:
+            return weakref.ref(loop)
+        except TypeError:
+            return None
 
     def get_lock(self, host: str, port: int, company_name: Optional[str] = None) -> asyncio.Lock:
-        """Returns an asyncio.Lock per Tally instance / company to serialize concurrent requests."""
+        """Returns an asyncio.Lock scoped to the current running event loop and Tally target."""
         key = f"{host}:{port}:{company_name or 'GLOBAL'}"
-        if key not in self._locks:
-            self._locks[key] = asyncio.Lock()
-        return self._locks[key]
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if key not in self._locks:
+                self._locks[key] = asyncio.Lock()
+            return self._locks[key]
+
+        lid = id(loop)
+        with self._state_lock:
+            self._prune_closed_loops_locked()
+            entry = self._loop_locks.get(lid)
+            if entry is None or (entry[0] is not None and entry[0]() is not loop):
+                loop_locks: Dict[str, asyncio.Lock] = {}
+                self._loop_locks[lid] = (self._make_loop_ref(loop), loop_locks)
+            else:
+                loop_locks = entry[1]
+            if key not in loop_locks:
+                loop_locks[key] = asyncio.Lock()
+            return loop_locks[key]
 
     def _get_client(self, timeout_config: httpx.Timeout) -> httpx.Client:
         if self._client is None or self._client.is_closed:
@@ -31,9 +74,27 @@ class TallyClient:
         return self._client
 
     def _get_async_client(self, timeout_config: httpx.Timeout) -> httpx.AsyncClient:
-        if self._async_client is None or self._async_client.is_closed:
-            self._async_client = httpx.AsyncClient(timeout=timeout_config, limits=self._limits)
-        return self._async_client
+        """Returns an httpx.AsyncClient bound strictly to the active running event loop."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if self._async_client is None or self._async_client.is_closed:
+                self._async_client = httpx.AsyncClient(timeout=timeout_config, limits=self._limits)
+            return self._async_client
+
+        lid = id(loop)
+        with self._state_lock:
+            self._prune_closed_loops_locked()
+            entry = self._loop_clients.get(lid)
+            if entry is not None:
+                lref, client = entry
+                same_loop = (lref is None) or (lref() is loop)
+                if same_loop and not loop.is_closed() and not client.is_closed:
+                    return client
+            client = httpx.AsyncClient(timeout=timeout_config, limits=self._limits)
+            self._loop_clients[lid] = (self._make_loop_ref(loop), client)
+            self._async_client = client
+            return client
 
     def close(self):
         if self._client and not self._client.is_closed:
@@ -44,12 +105,43 @@ class TallyClient:
             self._client = None
 
     async def aclose(self):
-        if self._async_client and not self._async_client.is_closed:
-            try:
-                await self._async_client.aclose()
-            except Exception:
-                pass
+        with self._state_lock:
+            clients = [c for _, c in self._loop_clients.values()]
+            self._loop_clients.clear()
+            self._loop_locks.clear()
+        if self._async_client and self._async_client not in clients:
+            clients.append(self._async_client)
+        try:
+            curr_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            curr_loop = None
+        for c in clients:
+            if c and not c.is_closed:
+                try:
+                    await c.aclose()
+                except Exception:
+                    pass
+        if curr_loop is not None:
             self._async_client = None
+
+    async def aclose_current_loop(self, clear_locks: bool = True):
+        """Closes only the AsyncClient (and optionally locks) associated with the currently running event loop."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        lid = id(loop)
+        with self._state_lock:
+            entry = self._loop_clients.pop(lid, None)
+            if clear_locks:
+                self._loop_locks.pop(lid, None)
+        if entry is not None:
+            client = entry[1]
+            if client and not client.is_closed:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
 
     def __del__(self):
         try:
@@ -107,10 +199,12 @@ class TallyClient:
                     last_error = f"Connection timeout ({req_timeout}s) waiting for Tally Prime response at {url}."
                 except Exception as exc:
                     last_error = f"Network error communicating with Tally: {exc}"
+                    await self.aclose_current_loop(clear_locks=False)
 
                 if attempt < max_attempts:
                     await asyncio.sleep(0.5 * (2 ** (attempt - 1)))
 
+            logger.warning(f"Tally XML async request failed after {max_attempts} attempts ({url}): {last_error}")
             return False, 0, "", last_error or "Tally server unreachable"
 
         if lock:

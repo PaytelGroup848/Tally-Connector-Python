@@ -3,9 +3,9 @@
   "latestVersion": "1.0.4",
   "latest_version": "1.0.4",
   "minVersion": "1.0.4",
-  "releaseNotes": "CtrlBooks Release v1.0.4 - Subscription plan gate before sync, dedicated background heartbeat, stable hardware deviceId, Logout/Re-login command worker recovery, Default Manual Tally port mode, current FY sync date default, and Tally item/ledger description sync.",
+  "releaseNotes": "CtrlBooks Release v1.0.4 - Reliable 2-way Tally command execution, subscription plan gate before sync, dedicated background heartbeat, stable hardware deviceId, Logout/Re-login command worker recovery, Default Manual Tally port mode, current FY sync date default, and Tally item/ledger description sync.",
   "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.4.exe",
   "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.4.exe",
-  "sha256": "e0c2699ce0cd177f2bf06b8a91317ffec2a5f1b831fe9d4bdb37d62d32c89348",
+  "sha256": "f90e059f3d14060529f8d10226213985c2ecfabebd50c8157116774496f933da",
   "mandatory": false
 }

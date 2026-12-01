@@ -399,45 +399,47 @@ def lookup_stock_item_details(item_name: str, company_name: str = "") -> dict[st
         return _ITEM_MASTER_LOOKUP_CACHE[global_key]
 
     try:
-        from shared.db.mongo_client import get_mongo_db
-        db = get_mongo_db()
-        for col_name in ("stock_items", "items", "stocks"):
-            col = db[col_name]
-            doc = None
-            if company_name:
-                doc = col.find_one({"company_name": company_name, "$or": [{"name": clean}, {"itemName": clean}]})
-            if not doc:
-                doc = col.find_one({"$or": [{"name": clean}, {"itemName": clean}]})
-            if not doc:
-                rgx = re.compile(f"^{re.escape(clean)}$", re.IGNORECASE)
+        from shared.config import get_settings
+        if get_settings().direct_mongo_sync_enabled:
+            from shared.db.mongo_client import get_mongo_db
+            db = get_mongo_db()
+            for col_name in ("stock_items", "items", "stocks"):
+                col = db[col_name]
+                doc = None
                 if company_name:
-                    doc = col.find_one({"company_name": company_name, "$or": [{"name": rgx}, {"itemName": rgx}]})
+                    doc = col.find_one({"company_name": company_name, "$or": [{"name": clean}, {"itemName": clean}]})
                 if not doc:
-                    doc = col.find_one({"$or": [{"name": rgx}, {"itemName": rgx}]})
-            if doc:
-                g_val = str(doc.get("guid") or doc.get("tallyExternalId") or doc.get("itemTallyExternalId") or "").strip()
-                h_val = str(doc.get("hsnCode") or doc.get("hsn") or doc.get("hsn_code") or "").strip()
-                u_val = str(doc.get("unit") or doc.get("baseUnits") or doc.get("uom") or doc.get("units") or "").strip()
-                try:
-                    gst_val = float(doc.get("gstRate") or doc.get("gst_rate") or doc.get("taxRate") or doc.get("tax_rate") or 0.0)
-                except (ValueError, TypeError):
-                    gst_val = 0.0
-                if not h_val or gst_val <= 0.0:
-                    p_grp = str(doc.get("parent") or doc.get("group") or "").strip()
-                    if p_grp:
-                        grp_doc = db.stock_groups.find_one({"name": p_grp})
-                        if grp_doc:
-                            if not h_val:
-                                h_val = str(grp_doc.get("hsnCode") or grp_doc.get("hsn") or grp_doc.get("hsn_code") or "").strip()
-                            if gst_val <= 0.0:
-                                try:
-                                    gst_val = float(grp_doc.get("gstRate") or grp_doc.get("gst_rate") or grp_doc.get("taxRate") or 0.0)
-                                except (ValueError, TypeError):
-                                    pass
-                res = {"guid": g_val, "hsnCode": h_val, "unit": u_val, "gstRate": gst_val}
-                _ITEM_MASTER_LOOKUP_CACHE[c_key] = res
-                _ITEM_MASTER_LOOKUP_CACHE[global_key] = res
-                return res
+                    doc = col.find_one({"$or": [{"name": clean}, {"itemName": clean}]})
+                if not doc:
+                    rgx = re.compile(f"^{re.escape(clean)}$", re.IGNORECASE)
+                    if company_name:
+                        doc = col.find_one({"company_name": company_name, "$or": [{"name": rgx}, {"itemName": rgx}]})
+                    if not doc:
+                        doc = col.find_one({"$or": [{"name": rgx}, {"itemName": rgx}]})
+                if doc:
+                    g_val = str(doc.get("guid") or doc.get("tallyExternalId") or doc.get("itemTallyExternalId") or "").strip()
+                    h_val = str(doc.get("hsnCode") or doc.get("hsn") or doc.get("hsn_code") or "").strip()
+                    u_val = str(doc.get("unit") or doc.get("baseUnits") or doc.get("uom") or doc.get("units") or "").strip()
+                    try:
+                        gst_val = float(doc.get("gstRate") or doc.get("gst_rate") or doc.get("taxRate") or doc.get("tax_rate") or 0.0)
+                    except (ValueError, TypeError):
+                        gst_val = 0.0
+                    if not h_val or gst_val <= 0.0:
+                        p_grp = str(doc.get("parent") or doc.get("group") or "").strip()
+                        if p_grp:
+                            grp_doc = db.stock_groups.find_one({"name": p_grp})
+                            if grp_doc:
+                                if not h_val:
+                                    h_val = str(grp_doc.get("hsnCode") or grp_doc.get("hsn") or grp_doc.get("hsn_code") or "").strip()
+                                if gst_val <= 0.0:
+                                    try:
+                                        gst_val = float(grp_doc.get("gstRate") or grp_doc.get("gst_rate") or grp_doc.get("taxRate") or 0.0)
+                                    except (ValueError, TypeError):
+                                        pass
+                    res = {"guid": g_val, "hsnCode": h_val, "unit": u_val, "gstRate": gst_val}
+                    _ITEM_MASTER_LOOKUP_CACHE[c_key] = res
+                    _ITEM_MASTER_LOOKUP_CACHE[global_key] = res
+                    return res
     except Exception as exc:
         logger.debug(f"lookup_stock_item_details error for '{item_name}': {exc}")
 

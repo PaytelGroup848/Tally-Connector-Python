@@ -1,9 +1,9 @@
-import asyncio
 from typing import Any
 
 from shared.auth.cloud_auth_service import cloud_auth_service
 from shared.logging_config import get_logger
 from apps.backend.adapters.tally.xml_builders.common import is_bank_ledger_name, is_cash_ledger_name
+from apps.desktop_app.ui.threads.command_handlers.async_runner import run_async_tally_task
 
 logger = get_logger("app.threads.command_handlers.voucher")
 
@@ -656,83 +656,83 @@ def execute_voucher_command(
     error_details = {}
     should_continue = False
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        res = loop.run_until_complete(worker.importer_service.import_voucher(norm_payload))
-        if res.get("status") == "SUCCESS":
-            success = True
-            res_amt = res.get("amount")
-            if res_amt is not None:
-                try:
-                    parsed_res_amt = float(res_amt)
-                    if parsed_res_amt > 0:
-                        norm_payload["amount"] = parsed_res_amt
-                except (ValueError, TypeError):
-                    pass
-            if res.get("company_name"):
-                norm_payload["company_name"] = res.get("company_name")
-            v_ext = res.get("tallyExternalId") or res.get("guid") or res.get("voucher_number") or "IMPORTED"
-            result_data = {
-                "tallyVoucherNumber": res.get("voucher_number") or res.get("guid") or "IMPORTED",
-                "tallyExternalId": v_ext,
-                "guid": v_ext,
-                "status": "SUCCESS"
-            }
-        elif res.get("should_queue"):
-            from shared.repositories.voucher_queue_repository import voucher_queue_repo
-            q_comp = norm_payload.get("company_name") or resolved_company
-            voucher_queue_repo.enqueue_pending_voucher(
-                cmd_id=cmd_id,
-                cmd_type=cmd_type,
-                payload=norm_payload,
-                target_company=q_comp,
-                user_email=curr_email,
-                organization_id=str(curr_org or ""),
-                reason=res.get("reason")
-            )
-            cloud_auth_service.send_command_result(
-                command_id=cmd_id,
-                status="WAITING_FOR_TALLY",
-                result={"status": "QUEUED", "company": q_comp, "message": res.get("message")},
-                error_message=res.get("reason")
-            )
-            v_label = norm_payload.get("voucher_number") or norm_payload.get("voucherNumber") or "Entry"
-            worker.command_processed.emit(
-                cmd_id,
-                cmd_type,
-                True,
-                f"⏳ Voucher #{v_label} queued for '{q_comp}'. Auto-posts once company opens in Tally.",
-                {"should_queue": True, "status": "QUEUED"}
-            )
-            should_continue = True
-        else:
-            success = False
-            error_msg = res.get("error") or res.get("message") or "Tally rejected voucher creation."
-            diag = res.get("diagnostic") or {}
-            raw_err_amt = norm_payload.get("amount")
-            err_amt = amt
-            if raw_err_amt is not None:
-                try:
-                    err_amt = float(raw_err_amt)
-                except (ValueError, TypeError):
-                    err_amt = amt
-            error_details = {
-                "voucher_type": norm_payload.get("voucher_type", "Sales"),
-                "voucher_number": norm_payload.get("voucher_number") or norm_payload.get("voucherNumber") or "N/A",
-                "company": norm_payload.get("company_name") or resolved_company,
-                "party": norm_payload.get("party_ledger") or "Cash",
-                "amount": err_amt,
-                "date": norm_payload.get("date") or "N/A",
-                "reason": res.get("reason") or diag.get("reason") or error_msg,
-                "action": res.get("action") or diag.get("action") or "Please verify the voucher details in your web app.",
-                "technical_error": error_msg,
-                "cmd_id": cmd_id,
-                "cmd_type": cmd_type
-            }
-            logger.error(f"Command #{cmd_id} failed in Tally: {error_msg}")
-    finally:
-        loop.close()
+    res = run_async_tally_task(
+        lambda: worker.importer_service.import_voucher(norm_payload),
+        importer_service=worker.importer_service,
+    )
+    if res.get("status") == "SUCCESS":
+        success = True
+        res_amt = res.get("amount")
+        if res_amt is not None:
+            try:
+                parsed_res_amt = float(res_amt)
+                if parsed_res_amt > 0:
+                    norm_payload["amount"] = parsed_res_amt
+            except (ValueError, TypeError):
+                pass
+        if res.get("company_name"):
+            norm_payload["company_name"] = res.get("company_name")
+        v_ext = res.get("tallyExternalId") or res.get("guid") or res.get("voucher_number") or "IMPORTED"
+        result_data = {
+            "tallyVoucherNumber": res.get("voucher_number") or res.get("guid") or "IMPORTED",
+            "tallyExternalId": v_ext,
+            "guid": v_ext,
+            "status": "SUCCESS"
+        }
+    elif res.get("should_queue"):
+        from shared.repositories.voucher_queue_repository import voucher_queue_repo
+        q_comp = norm_payload.get("company_name") or resolved_company
+        voucher_queue_repo.enqueue_pending_voucher(
+            cmd_id=cmd_id,
+            cmd_type=cmd_type,
+            payload=norm_payload,
+            target_company=q_comp,
+            user_email=curr_email,
+            organization_id=str(curr_org or ""),
+            reason=res.get("reason")
+        )
+        ok_res, res_msg, _ = cloud_auth_service.send_command_result(
+            command_id=cmd_id,
+            status="WAITING_FOR_TALLY",
+            result={"status": "QUEUED", "company": q_comp, "message": res.get("message")},
+            error_message=res.get("reason")
+        )
+        if not ok_res:
+            logger.warning(f"Cloud rejected WAITING_FOR_TALLY status for #{cmd_id}: {res_msg}")
+        v_label = norm_payload.get("voucher_number") or norm_payload.get("voucherNumber") or "Entry"
+        worker.command_processed.emit(
+            cmd_id,
+            cmd_type,
+            True,
+            f"⏳ Voucher #{v_label} queued for '{q_comp}'. Auto-posts once company opens in Tally.",
+            {"should_queue": True, "status": "QUEUED"}
+        )
+        should_continue = True
+    else:
+        success = False
+        error_msg = res.get("error") or res.get("message") or "Tally rejected voucher creation."
+        diag = res.get("diagnostic") or {}
+        raw_err_amt = norm_payload.get("amount")
+        err_amt = amt
+        if raw_err_amt is not None:
+            try:
+                err_amt = float(raw_err_amt)
+            except (ValueError, TypeError):
+                err_amt = amt
+        error_details = {
+            "voucher_type": norm_payload.get("voucher_type", "Sales"),
+            "voucher_number": norm_payload.get("voucher_number") or norm_payload.get("voucherNumber") or "N/A",
+            "company": norm_payload.get("company_name") or resolved_company,
+            "party": norm_payload.get("party_ledger") or "Cash",
+            "amount": err_amt,
+            "date": norm_payload.get("date") or "N/A",
+            "reason": res.get("reason") or diag.get("reason") or error_msg,
+            "action": res.get("action") or diag.get("action") or "Please verify the voucher details in your web app.",
+            "technical_error": error_msg,
+            "cmd_id": cmd_id,
+            "cmd_type": cmd_type
+        }
+        logger.error(f"Command #{cmd_id} failed in Tally: {error_msg}")
 
     return norm_payload, success, result_data, error_msg, error_details, should_continue
 
