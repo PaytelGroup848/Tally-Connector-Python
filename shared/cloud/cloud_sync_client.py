@@ -870,36 +870,73 @@ class CloudSyncClient:
             f"({norm_entity}: {len(records_to_send)} items, {eff_sync_type}, replace={eff_full_replace}{date_info}, url={primary_url})"
         )
 
-        try:
-            client = self._get_client(30.0)
-            res = None
-            target_url = primary_url
-            for cand_url in candidate_urls:
-                target_url = cand_url
-                res = client.post(target_url, json=payload, headers=headers)
-                if res.status_code != 404:
-                    break
-                logger.info(f"Target {target_url} returned 404, falling back to next candidate URL...")
+        import time
 
-            data = res.json() if res and res.text else {}
+        max_attempts = 3
+        batch_timeout = httpx.Timeout(90.0, connect=15.0, read=90.0, write=90.0, pool=15.0)
+        retryable_statuses = (429, 500, 502, 503, 504)
+        retryable_exc_types = (
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+            httpx.WriteError,
+        )
 
-            if res and res.status_code == 401 and self.refresh_token_val:
-                refreshed, _ = self.refresh_token()
-                if refreshed and self.access_token:
-                    headers["Authorization"] = f"Bearer {self.access_token}"
-                    res = client.post(target_url, json=payload, headers=headers)
-                    data = res.json() if res.text else {}
+        last_err_msg = f"Failed to sync batch #{batch_number}"
+        for attempt in range(1, max_attempts + 1):
+            try:
+                client = self._get_client(90.0)
+                res = None
+                target_url = primary_url
+                for cand_url in candidate_urls:
+                    target_url = cand_url
+                    res = client.post(target_url, json=payload, headers=headers, timeout=batch_timeout)
+                    if res.status_code != 404:
+                        break
+                    logger.info(f"Target {target_url} returned 404, falling back to next candidate URL...")
 
-            if res and (res.status_code == 200 or data.get("success") is True):
-                resp_data = data.get("data") or data
-                msg = data.get("message", f"Batch #{batch_number} synced successfully.")
-                return True, msg, resp_data
-            else:
-                err_msg = self._extract_error_message(res, data, f"Failed to sync batch #{batch_number}") if res else "No response"
-                logger.warning(f"Cloud sync/batch HTTP {res.status_code if res else 'None'}: {err_msg}")
-                return False, err_msg, {}
-        except Exception as exc:
-            return False, f"Connection error sending sync batch: {exc}", {}
+                data = res.json() if res and res.text else {}
+
+                if res and res.status_code == 401 and self.refresh_token_val:
+                    refreshed, _ = self.refresh_token()
+                    if refreshed and self.access_token:
+                        headers["Authorization"] = f"Bearer {self.access_token}"
+                        res = client.post(target_url, json=payload, headers=headers, timeout=batch_timeout)
+                        data = res.json() if res and res.text else {}
+
+                if res and (res.status_code == 200 or data.get("success") is True):
+                    resp_data = data.get("data") or data
+                    msg = data.get("message", f"Batch #{batch_number} synced successfully.")
+                    return True, msg, resp_data
+
+                last_err_msg = self._extract_error_message(res, data, f"Failed to sync batch #{batch_number}") if res else "No response"
+                status_code = res.status_code if res else None
+                logger.warning(f"Cloud sync/batch HTTP {status_code}: {last_err_msg}")
+                if status_code in retryable_statuses and attempt < max_attempts:
+                    delay = 1.5 * (2 ** (attempt - 1))
+                    logger.warning(
+                        f"Retrying sync batch #{batch_number} after HTTP {status_code} "
+                        f"(attempt {attempt + 1}/{max_attempts} in {delay:.1f}s)..."
+                    )
+                    time.sleep(delay)
+                    continue
+                return False, last_err_msg, {}
+            except retryable_exc_types as exc:
+                last_err_msg = f"Connection error sending sync batch: {exc}"
+                if attempt < max_attempts:
+                    delay = 1.5 * (2 ** (attempt - 1))
+                    logger.warning(
+                        f"Transient error on sync batch #{batch_number} ({exc}); "
+                        f"retrying attempt {attempt + 1}/{max_attempts} in {delay:.1f}s..."
+                    )
+                    time.sleep(delay)
+                    continue
+                return False, last_err_msg, {}
+            except Exception as exc:
+                return False, f"Connection error sending sync batch: {exc}", {}
+
+        return False, last_err_msg, {}
 
 
     def sync_complete(

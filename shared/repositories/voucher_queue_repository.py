@@ -14,13 +14,49 @@ import os
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional
-from bson import ObjectId
 
 from shared.cloud.helpers import _get_writable_data_file
 from shared.db.mongo_client import get_collection
 from shared.logging_config import get_logger
 
 logger = get_logger("app.repositories.voucher_queue")
+
+COMMAND_PRIORITY_PARTY = 1
+COMMAND_PRIORITY_ITEM = 2
+COMMAND_PRIORITY_VOUCHER = 3
+
+_PARTY_CMD_TYPES = frozenset({
+    "CREATE_LEDGER", "CREATE_PARTY", "CREATE_CUSTOMER", "CREATE_SUPPLIER", "CREATE_VENDOR", "CREATE_BANK",
+    "UPDATE_LEDGER", "UPDATE_PARTY", "UPDATE_CUSTOMER", "UPDATE_SUPPLIER", "UPDATE_VENDOR", "UPDATE_BANK", "ALTER_LEDGER",
+})
+_ITEM_CMD_TYPES = frozenset({
+    "CREATE_STOCK_ITEM", "CREATE_ITEM", "UPDATE_STOCK_ITEM", "UPDATE_ITEM", "ALTER_STOCK_ITEM",
+})
+
+
+def get_command_priority(cmd_type: str) -> int:
+    """Returns execution priority: 1=Party/Ledger, 2=Stock Item, 3=Voucher."""
+    t = str(cmd_type or "").strip().upper()
+    if t in _PARTY_CMD_TYPES:
+        return COMMAND_PRIORITY_PARTY
+    if t in _ITEM_CMD_TYPES:
+        return COMMAND_PRIORITY_ITEM
+    return COMMAND_PRIORITY_VOUCHER
+
+
+def _queue_sort_key(item: Dict[str, Any], idx: int = 0):
+    raw_prio = item.get("priority")
+    try:
+        prio = int(raw_prio) if raw_prio is not None else get_command_priority(item.get("cmd_type", ""))
+    except (ValueError, TypeError):
+        prio = get_command_priority(item.get("cmd_type", ""))
+    created_at = str(item.get("created_at") or "")
+    try:
+        seq = int(item.get("seq")) if item.get("seq") is not None else idx
+    except (ValueError, TypeError):
+        seq = idx
+    return (prio, created_at, seq, idx)
+
 
 def _get_queue_cache_file() -> Path:
     return _get_writable_data_file("pending_vouchers.json")
@@ -81,11 +117,31 @@ class VoucherQueueRepository:
         """
         now_iso = datetime.now(timezone.utc).isoformat()
         queue_id = f"queue_{cmd_id}"
+        priority = get_command_priority(cmd_type)
+
+        local_items = self._read_local_queue()
+        existing_seq = None
+        max_seq = 0
+        for item in local_items:
+            try:
+                it_seq = int(item.get("seq") or 0)
+                if it_seq > max_seq:
+                    max_seq = it_seq
+            except (ValueError, TypeError):
+                pass
+            if str(item.get("cmd_id")) == str(cmd_id):
+                existing_seq = item.get("seq")
+                if item.get("created_at"):
+                    now_iso = str(item["created_at"])
+
+        seq_val = int(existing_seq) if existing_seq is not None else (max_seq + 1)
 
         doc = {
             "queue_id": queue_id,
             "cmd_id": str(cmd_id),
             "cmd_type": cmd_type,
+            "priority": priority,
+            "seq": seq_val,
             "target_company": target_company.strip() if target_company else "",
             "user_email": (user_email or "").strip().lower(),
             "organization_id": str(organization_id or ""),
@@ -94,7 +150,7 @@ class VoucherQueueRepository:
             "reason": reason or "Tally Prime is offline or company is not opened.",
             "attempts": 0,
             "created_at": now_iso,
-            "last_attempt_at": now_iso,
+            "last_attempt_at": datetime.now(timezone.utc).isoformat(),
         }
 
         # 1. Persist to MongoDB (only if direct_mongo_sync_enabled)
@@ -111,7 +167,6 @@ class VoucherQueueRepository:
                 logger.debug(f"MongoDB pending queue enqueue error: {exc}")
 
         # 2. Persist to local JSON cache
-        local_items = self._read_local_queue()
         updated = False
         for i, item in enumerate(local_items):
             if str(item.get("cmd_id")) == str(cmd_id):
@@ -122,7 +177,7 @@ class VoucherQueueRepository:
             local_items.append(doc)
         self._write_local_queue(local_items)
 
-        logger.info(f"Enqueued voucher for company '{target_company}' (cmd_id={cmd_id}, queue_id={queue_id})")
+        logger.info(f"Enqueued command [{cmd_type}, priority={priority}, seq={seq_val}] for company '{target_company}' (cmd_id={cmd_id}, queue_id={queue_id})")
         return queue_id
 
     def get_pending_vouchers(
@@ -152,11 +207,12 @@ class VoucherQueueRepository:
                 if company_name:
                     query["target_company"] = {"$regex": f"^{company_name.strip()}$", "$options": "i"}
 
-                docs = list(col.find(query).sort("created_at", 1))
+                docs = list(col.find(query).sort([("priority", 1), ("created_at", 1), ("seq", 1)]))
                 if docs:
                     for d in docs:
                         d["id"] = str(d.get("_id", d.get("queue_id", "")))
                         pending_list.append(d)
+                    pending_list.sort(key=lambda item: _queue_sort_key(item))
                     return pending_list
             except Exception as exc:
                 logger.debug(f"MongoDB pending queue lookup error: {exc}")
@@ -164,7 +220,7 @@ class VoucherQueueRepository:
         # Fallback to local queue file
         local_items = self._read_local_queue()
         matched = []
-        for item in local_items:
+        for idx, item in enumerate(local_items):
             if item.get("status") != "PENDING_TALLY":
                 continue
             if organization_id and item.get("organization_id") and str(item.get("organization_id")) != str(organization_id):
@@ -173,8 +229,9 @@ class VoucherQueueRepository:
                 continue
             if company_name and str(item.get("target_company")).strip().lower() != str(company_name).strip().lower():
                 continue
-            matched.append(item)
-        return matched
+            matched.append((idx, item))
+        matched.sort(key=lambda pair: _queue_sort_key(pair[1], pair[0]))
+        return [pair[1] for pair in matched]
 
     def mark_voucher_completed(self, cmd_id: str, tally_voucher_number: Optional[str] = None) -> bool:
         """Marks a voucher in the pending queue as successfully posted into Tally."""

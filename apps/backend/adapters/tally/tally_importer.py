@@ -640,6 +640,7 @@ class TallyImporter:
         """
         if not item_name or not item_name.strip():
             return False
+        self._last_stock_offline = False
         clean_name = item_name.strip()
         comp_key = (company_name or "").strip().lower()
         if comp_key not in self._known_stock_items:
@@ -708,9 +709,11 @@ class TallyImporter:
             "batch": batch,
         })
         try:
-            ok, status, res_text, _ = await self.client.send_xml_request_async(
+            ok, status, res_text, err_net = await self.client.send_xml_request_async(
                 host=host, port=port, xml_content=item_xml, serialize_company=company_name
             )
+            if not ok or status == 0:
+                self._last_stock_offline = True
             if ok and status == 200:
                 parsed_ok, _, err = parse_tally_import_response(res_text or "")
                 if parsed_ok:
@@ -750,6 +753,7 @@ class TallyImporter:
         clean_name = str(item_data.get("name") or item_data.get("itemName") or "").strip()
         if not clean_name:
             return False, "Item name is required"
+        self._last_stock_offline = False
 
         clean_unit = str(item_data.get("unit") or item_data.get("units") or item_data.get("base_units") or "Pcs").strip()
         await self.ensure_unit(host=host, port=port, company_name=company_name, unit_name=clean_unit)
@@ -760,9 +764,11 @@ class TallyImporter:
             "name": clean_name
         })
         try:
-            ok, status, res_text, _ = await self.client.send_xml_request_async(
+            ok, status, res_text, err_net = await self.client.send_xml_request_async(
                 host=host, port=port, xml_content=item_xml, serialize_company=company_name
             )
+            if not ok or status == 0:
+                self._last_stock_offline = True
             if ok and status == 200:
                 parsed_ok, _, err = parse_tally_import_response(res_text or "")
                 if parsed_ok:
@@ -1177,12 +1183,18 @@ class TallyImporter:
         if not is_online:
             return {
                 "success": False,
+                "status": "TALLY_OFFLINE",
+                "should_queue": True,
+                "reason": f"Tally Prime is offline at {host}:{port}.",
                 "message": f"Tally Prime is offline at {host}:{port}.",
                 "error": f"Tally Prime is not running or HTTP port {port} is closed.",
             }
         if comp_name and not is_loaded:
             return {
                 "success": False,
+                "status": "COMPANY_NOT_LOADED",
+                "should_queue": True,
+                "reason": f"Company '{comp_name}' is not currently open in Tally.",
                 "message": f"Company '{comp_name}' is not currently open in Tally.",
                 "error": f"Company '{comp_name}' is not open in Tally Prime (Active: {', '.join(open_comps) or 'None'}).",
             }
@@ -1208,8 +1220,12 @@ class TallyImporter:
         )
 
         if not ok or status_code != 200:
+            is_transport_err = not ok or status_code == 0
             return {
                 "success": False,
+                "should_queue": is_transport_err,
+                "status": "TALLY_OFFLINE" if is_transport_err else "FAILED",
+                "reason": err_msg or f"HTTP status code {status_code}",
                 "message": "Failed to post ledger XML to Tally Prime HTTP interface.",
                 "error": err_msg or f"HTTP status code {status_code}",
             }

@@ -1,22 +1,26 @@
 
 
-from typing import Optional
-import pymongo
-from pymongo.database import Database
-from pymongo.collection import Collection
+from typing import TYPE_CHECKING, Any, Optional
 from shared.config import get_settings
 from shared.logging_config import get_logger
 
+if TYPE_CHECKING:
+    import pymongo
+    from pymongo.database import Database
+    from pymongo.collection import Collection
+
 logger = get_logger("app.db.mongo")
 
-_client: Optional[pymongo.MongoClient] = None
+_client: Optional[Any] = None
 _indexes_initialized: bool = False
 
-def get_mongo_client(uri: Optional[str] = None) -> pymongo.MongoClient:
+def get_mongo_client(uri: Optional[str] = None) -> Any:
     """Returns or initializes global thread-safe MongoClient singleton."""
     global _client
     if _client is not None:
         return _client
+
+    import pymongo
 
     settings = get_settings()
     connection_uri = uri or settings.effective_mongo_url
@@ -32,7 +36,7 @@ def get_mongo_client(uri: Optional[str] = None) -> pymongo.MongoClient:
     )
     return _client
 
-def get_mongo_db(db_name: Optional[str] = None) -> Database:
+def get_mongo_db(db_name: Optional[str] = None) -> Any:
     """Returns target MongoDB database instance (default: 'test')."""
     client = get_mongo_client()
     settings = get_settings()
@@ -42,11 +46,11 @@ def get_mongo_db(db_name: Optional[str] = None) -> Database:
     ensure_indexes(db)
     return db
 
-def get_collection(name: str) -> Collection:
+def get_collection(name: str) -> Any:
     """Helper to get a named collection from current database."""
     return get_mongo_db()[name]
 
-def ensure_indexes(db: Database) -> None:
+def ensure_indexes(db: Any) -> None:
     """Ensures necessary performance and unique indexes on MongoDB collections asynchronously in the background."""
     global _indexes_initialized
     if _indexes_initialized:
@@ -56,6 +60,7 @@ def ensure_indexes(db: Database) -> None:
     def _create_indexes_task():
         global _indexes_initialized
         try:
+            import pymongo
             db.companies.create_index([("company_name", pymongo.ASCENDING)], background=True)
             db.companies.create_index([("company_guid", pymongo.ASCENDING)], unique=True, sparse=True, background=True)
 

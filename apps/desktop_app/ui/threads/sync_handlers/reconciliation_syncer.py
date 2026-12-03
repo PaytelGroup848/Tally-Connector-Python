@@ -1,8 +1,6 @@
 from typing import List, Dict, Any, Tuple, Optional
 from datetime import datetime, timezone
-from pymongo import UpdateOne
 from shared.logging_config import get_logger
-from shared.db.mongo_client import get_collection
 from shared.auth.cloud_auth_service import cloud_auth_service
 
 
@@ -28,6 +26,8 @@ def reconcile_pending_commands(
         return
 
     try:
+        from pymongo import UpdateOne
+        from shared.db.mongo_client import get_collection
         cmd_col = get_collection("commands")
         or_comps: List[Dict[str, Any]] = [
             {"company_name": c_name},

@@ -7,12 +7,17 @@ import os
 import platform
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
-from bson import ObjectId
 from PySide6.QtCore import QThread, Signal
 from shared.auth.cloud_auth_service import cloud_auth_service
 from shared.logging_config import get_logger
 from shared.repositories.activity_history_repository import activity_history_repo
-from shared.repositories.voucher_queue_repository import voucher_queue_repo
+from shared.repositories.voucher_queue_repository import (
+    COMMAND_PRIORITY_ITEM,
+    COMMAND_PRIORITY_PARTY,
+    COMMAND_PRIORITY_VOUCHER,
+    get_command_priority,
+    voucher_queue_repo,
+)
 from apps.backend.services.importer_service import ImporterService
 from apps.desktop_app.ui.threads.command_handlers import (
     run_async_tally_task,
@@ -129,7 +134,19 @@ class RemoteCommandWorker(QThread):
         curr_dev = getattr(cloud_auth_service, "device_id", None)
         local_hostname = (os.getenv("COMPUTERNAME", platform.node()) or "").strip().lower()
 
-        for cmd in commands:
+        # Execute each polled batch in Priority (1=Party -> 2=Item -> 3=Voucher) + FIFO order
+        ordered_commands = [
+            cmd for _, cmd in sorted(
+                enumerate(commands),
+                key=lambda pair: (
+                    get_command_priority((pair[1] or {}).get("type", "")),
+                    str((pair[1] or {}).get("createdAt") or (pair[1] or {}).get("created_at") or ""),
+                    pair[0],
+                ),
+            )
+        ]
+
+        for cmd in ordered_commands:
             if not self._is_running:
                 break
             raw_cmd_id = cmd.get("id") or cmd.get("_id") or cmd.get("commandId") or cmd.get("command_id")
@@ -497,6 +514,10 @@ class RemoteCommandWorker(QThread):
                     "STOCK_JOURNAL",
                     "PHYSICAL_STOCK",
                 ):
+                    if self._defer_if_higher_priority_pending(
+                        cmd_id, cmd_type, payload, resolved_company, curr_email, curr_org
+                    ):
+                        continue
                     norm_payload, success, result_data, error_msg, error_details, should_continue = execute_voucher_command(
                         worker=self,
                         payload=payload,
@@ -529,8 +550,24 @@ class RemoteCommandWorker(QThread):
                         active_port=active_port,
                         importer_service=self.importer_service,
                     )
+                    if not success and isinstance(result_data, dict) and result_data.get("should_queue"):
+                        self._enqueue_command_for_tally(
+                            cmd_id=cmd_id,
+                            cmd_type=cmd_type,
+                            payload=norm_payload,
+                            target_company=result_data.get("company") or norm_payload.get("company_name") or resolved_company,
+                            curr_email=curr_email,
+                            curr_org=curr_org,
+                            reason=result_data.get("reason") or error_msg,
+                            label=f"Party '{result_data.get('label') or norm_payload.get('name') or 'Ledger'}'",
+                        )
+                        continue
 
                 elif cmd_type in ("CREATE_STOCK_ITEM", "CREATE_ITEM"):
+                    if self._defer_if_higher_priority_pending(
+                        cmd_id, cmd_type, payload, resolved_company, curr_email, curr_org
+                    ):
+                        continue
                     norm_payload, success, result_data, error_msg = execute_create_stock_item_command(
                         payload=payload,
                         cmd=cmd,
@@ -540,8 +577,24 @@ class RemoteCommandWorker(QThread):
                         active_port=active_port,
                         importer_service=self.importer_service,
                     )
+                    if not success and isinstance(result_data, dict) and result_data.get("should_queue"):
+                        self._enqueue_command_for_tally(
+                            cmd_id=cmd_id,
+                            cmd_type=cmd_type,
+                            payload=norm_payload,
+                            target_company=result_data.get("company") or norm_payload.get("company_name") or resolved_company,
+                            curr_email=curr_email,
+                            curr_org=curr_org,
+                            reason=result_data.get("reason") or error_msg,
+                            label=f"Item '{result_data.get('label') or norm_payload.get('name') or 'Stock Item'}'",
+                        )
+                        continue
 
                 elif cmd_type in ("UPDATE_STOCK_ITEM", "UPDATE_ITEM", "ALTER_STOCK_ITEM"):
+                    if self._defer_if_higher_priority_pending(
+                        cmd_id, cmd_type, payload, resolved_company, curr_email, curr_org
+                    ):
+                        continue
                     norm_payload, success, result_data, error_msg = execute_update_stock_item_command(
                         payload=payload,
                         comp_id=comp_id,
@@ -550,6 +603,18 @@ class RemoteCommandWorker(QThread):
                         active_host=active_host,
                         active_port=active_port,
                     )
+                    if not success and isinstance(result_data, dict) and result_data.get("should_queue"):
+                        self._enqueue_command_for_tally(
+                            cmd_id=cmd_id,
+                            cmd_type=cmd_type,
+                            payload=norm_payload,
+                            target_company=result_data.get("company") or norm_payload.get("company_name") or resolved_company,
+                            curr_email=curr_email,
+                            curr_org=curr_org,
+                            reason=result_data.get("reason") or error_msg,
+                            label=f"Item '{result_data.get('label') or norm_payload.get('name') or 'Stock Item'}'",
+                        )
+                        continue
 
                 elif cmd_type == "DELETE_VOUCHER":
                     norm_payload = dict(payload)
@@ -656,6 +721,7 @@ class RemoteCommandWorker(QThread):
             from shared.config import get_settings
             if get_settings().direct_mongo_sync_enabled:
                 try:
+                    from bson import ObjectId
                     from shared.db.mongo_client import get_collection
                     cmd_col = get_collection("commands")
                     if ObjectId.is_valid(cmd_id):
@@ -676,10 +742,112 @@ class RemoteCommandWorker(QThread):
 
             self.command_processed.emit(cmd_id, cmd_type, success, error_msg or "Executed successfully", error_details if not success else {})
 
+    def _enqueue_command_for_tally(
+        self,
+        cmd_id: str,
+        cmd_type: str,
+        payload: Dict[str, Any],
+        target_company: str,
+        curr_email: Optional[str],
+        curr_org: Optional[str],
+        reason: Optional[str],
+        label: str = "Command",
+    ) -> None:
+        q_comp = str(target_company or "").strip()
+        q_reason = str(reason or "Tally Prime is offline or company is not opened.")
+        voucher_queue_repo.enqueue_pending_voucher(
+            cmd_id=cmd_id,
+            cmd_type=cmd_type,
+            payload=payload,
+            target_company=q_comp,
+            user_email=curr_email,
+            organization_id=str(curr_org or ""),
+            reason=q_reason,
+        )
+        ok_res, res_msg, _ = cloud_auth_service.send_command_result(
+            command_id=cmd_id,
+            status="WAITING_FOR_TALLY",
+            result={
+                "status": "QUEUED",
+                "company": q_comp,
+                "priority": get_command_priority(cmd_type),
+                "message": q_reason,
+            },
+            error_message=q_reason,
+        )
+        if not ok_res:
+            logger.warning(f"Cloud rejected WAITING_FOR_TALLY status for #{cmd_id}: {res_msg}")
+        self.command_processed.emit(
+            cmd_id,
+            cmd_type,
+            True,
+            f"⏳ {label} queued for '{q_comp}'. Auto-posts in Priority+FIFO order once company opens in Tally.",
+            {"should_queue": True, "status": "QUEUED"},
+        )
+
+    def _defer_if_higher_priority_pending(
+        self,
+        cmd_id: str,
+        cmd_type: str,
+        payload: Dict[str, Any],
+        resolved_company: str,
+        curr_email: Optional[str],
+        curr_org: Optional[str],
+    ) -> bool:
+        my_prio = get_command_priority(cmd_type)
+        if my_prio <= COMMAND_PRIORITY_PARTY:
+            return False
+        try:
+            pending_items = voucher_queue_repo.get_pending_vouchers(
+                organization_id=curr_org,
+                user_email=curr_email,
+            )
+        except Exception:
+            return False
+        if not pending_items:
+            return False
+
+        target_lower = str(resolved_company or "").strip().lower()
+        blocker = None
+        for it in pending_items:
+            it_prio = get_command_priority(it.get("cmd_type", ""))
+            if it_prio >= my_prio:
+                continue
+            it_comp = str(it.get("target_company") or "").strip().lower()
+            if not it_comp or not target_lower or it_comp == target_lower:
+                blocker = it
+                break
+        if blocker is None:
+            return False
+
+        deferred_payload = dict(payload or {})
+        if resolved_company and not deferred_payload.get("company_name"):
+            deferred_payload["company_name"] = resolved_company
+        if not deferred_payload.get("voucher_type") and deferred_payload.get("voucherType"):
+            deferred_payload["voucher_type"] = deferred_payload["voucherType"]
+        label_name = (
+            deferred_payload.get("name")
+            or deferred_payload.get("itemName")
+            or deferred_payload.get("voucher_number")
+            or deferred_payload.get("voucherNumber")
+            or cmd_type
+        )
+        self._enqueue_command_for_tally(
+            cmd_id=cmd_id,
+            cmd_type=cmd_type,
+            payload=deferred_payload,
+            target_company=resolved_company,
+            curr_email=curr_email,
+            curr_org=curr_org,
+            reason=f"Waiting behind queued higher-priority command #{blocker.get('cmd_id')}",
+            label=str(label_name),
+        )
+        return True
+
     def _drain_pending_voucher_queue(self):
         """
         Periodically inspects open companies in Tally Prime and executes any
-        pending vouchers whose target company is currently open.
+        queued Party, Stock Item, and Voucher commands in Priority (1->2->3) + FIFO order.
         """
         if not self._exec_lock.acquire(blocking=False):
             return
@@ -709,12 +877,18 @@ class RemoteCommandWorker(QThread):
                 return
 
             open_clean = [c.strip().lower() for c in open_companies]
+            blocked_companies_lower: set[str] = set()
 
             for item in pending_items:
                 if not self._is_running:
                     break
                 target_comp = str(item.get("target_company") or "").strip()
                 target_lower = target_comp.lower()
+                comp_block_key = target_lower or "__default__"
+
+                if "__default__" in blocked_companies_lower or comp_block_key in blocked_companies_lower:
+                    continue
+
                 is_open = not target_comp or any(target_lower == oc or target_lower in oc or oc in target_lower for oc in open_clean)
                 if not is_open:
                     continue
@@ -728,41 +902,135 @@ class RemoteCommandWorker(QThread):
                 payload["tally_host"] = drain_host
                 payload["tally_port"] = drain_port
                 cmd_type = str(item.get("cmd_type", "CREATE_VOUCHER"))
-                logger.info(f"Draining pending voucher #{cmd_id} for newly opened company '{target_comp}' on {drain_host}:{drain_port}...")
-
-                res = run_async_tally_task(
-                    lambda p=payload: self.importer_service.import_voucher(p),
-                    importer_service=self.importer_service,
+                prio = get_command_priority(cmd_type)
+                logger.info(
+                    f"Draining queued command #{cmd_id} [{cmd_type}, priority={prio}] for company '{target_comp}' on {drain_host}:{drain_port}..."
                 )
-                if res.get("status") == "SUCCESS":
-                    v_num = str(res.get("voucher_number") or "SUCCESS")
-                    v_ext = res.get("tallyExternalId") or res.get("guid") or v_num
-                    voucher_queue_repo.mark_voucher_completed(cmd_id, v_num)
+
+                drain_success = False
+                should_queue_retry = False
+                result_payload: Dict[str, Any] = {}
+                err_reason: Optional[str] = None
+                err_message: Optional[str] = None
+                diag_payload: Dict[str, Any] = {}
+                done_ref: str = "SUCCESS"
+                toast_msg: str = ""
+                act_vtype: str = str(payload.get("voucher_type", "Sales Bill"))
+                act_party: str = str(payload.get("party_ledger") or payload.get("name") or "Cash")
+                act_payload: Dict[str, Any] = payload
+
+                if prio == COMMAND_PRIORITY_PARTY:
+                    act_payload, drain_success, p_res, p_err, p_diag = execute_party_command(
+                        payload=payload,
+                        cmd=item,
+                        cmd_id=cmd_id,
+                        cmd_type=cmd_type,
+                        comp_id=payload.get("companyId"),
+                        resolved_company=target_comp,
+                        active_host=drain_host,
+                        active_port=drain_port,
+                        importer_service=self.importer_service,
+                    )
+                    act_vtype = str(act_payload.get("voucher_type", "Party Master"))
+                    act_party = str(act_payload.get("name") or act_party)
+                    if drain_success:
+                        result_payload = p_res
+                        done_ref = str(p_res.get("tallyExternalId") or act_party or "SUCCESS")
+                        toast_msg = f"✅ Party '{act_party}' for '{target_comp}' successfully auto-created in Tally!"
+                    elif isinstance(p_res, dict) and p_res.get("should_queue"):
+                        should_queue_retry = True
+                        err_reason = str(p_res.get("reason") or p_err or "Company not ready")
+                    else:
+                        err_reason = str(p_err or "Tally rejected party command")
+                        err_message = p_err
+                        diag_payload = p_diag or {}
+
+                elif prio == COMMAND_PRIORITY_ITEM:
+                    if "UPDATE" in cmd_type.upper() or "ALTER" in cmd_type.upper():
+                        act_payload, drain_success, s_res, s_err = execute_update_stock_item_command(
+                            payload=payload,
+                            comp_id=payload.get("companyId"),
+                            resolved_company=target_comp,
+                            importer_service=self.importer_service,
+                            active_host=drain_host,
+                            active_port=drain_port,
+                        )
+                    else:
+                        act_payload, drain_success, s_res, s_err = execute_create_stock_item_command(
+                            payload=payload,
+                            cmd=item,
+                            comp_id=payload.get("companyId"),
+                            resolved_company=target_comp,
+                            active_host=drain_host,
+                            active_port=drain_port,
+                            importer_service=self.importer_service,
+                        )
+                    act_vtype = "Stock Item Master"
+                    act_party = str(act_payload.get("name") or act_party)
+                    if drain_success:
+                        result_payload = s_res
+                        done_ref = str(s_res.get("tallyExternalId") or act_party or "SUCCESS")
+                        toast_msg = f"✅ Item '{act_party}' for '{target_comp}' successfully synced to Tally!"
+                    elif isinstance(s_res, dict) and s_res.get("should_queue"):
+                        should_queue_retry = True
+                        err_reason = str(s_res.get("reason") or s_err or "Company not ready")
+                    else:
+                        err_reason = str(s_err or "Tally rejected stock item command")
+                        err_message = s_err
+
+                else:
+                    res = run_async_tally_task(
+                        lambda p=payload: self.importer_service.import_voucher(p),
+                        importer_service=self.importer_service,
+                    )
+                    if res.get("status") == "SUCCESS":
+                        drain_success = True
+                        v_num = str(res.get("voucher_number") or "SUCCESS")
+                        v_ext = res.get("tallyExternalId") or res.get("guid") or v_num
+                        done_ref = v_num
+                        result_payload = {
+                            "status": "SUCCESS",
+                            "tallyVoucherNumber": v_num,
+                            "tallyExternalId": v_ext,
+                            "guid": v_ext,
+                        }
+                        toast_msg = f"✅ Voucher #{v_num} for '{target_comp}' successfully auto-created in Tally!"
+                    elif res.get("should_queue"):
+                        should_queue_retry = True
+                        err_reason = str(res.get("reason", "Company not ready"))
+                    else:
+                        err_reason = str(res.get("reason", "Tally rejected"))
+                        err_message = res.get("error")
+                        diag_payload = res.get("diagnostic") or {}
+
+                d_amt: float = 0.0
+                try:
+                    raw_d_amt = act_payload.get("amount")
+                    if raw_d_amt is not None:
+                        d_amt = float(raw_d_amt)
+                except (ValueError, TypeError):
+                    d_amt = 0.0
+
+                if drain_success:
+                    voucher_queue_repo.mark_voucher_completed(cmd_id, done_ref)
                     ok_res, res_msg, _ = cloud_auth_service.send_command_result(
                         command_id=cmd_id,
                         status="DONE",
-                        result={"status": "SUCCESS", "tallyVoucherNumber": v_num, "tallyExternalId": v_ext, "guid": v_ext},
-                        error_message=None
+                        result=result_payload,
+                        error_message=None,
                     )
                     if not ok_res:
-                        logger.error(f"Failed to report drained voucher #{cmd_id} DONE result to Cloud: {res_msg}")
-                    d_amt: float = 0.0
-                    try:
-                        raw_d_amt = payload.get("amount")
-                        if raw_d_amt is not None:
-                            d_amt = float(raw_d_amt)
-                    except (ValueError, TypeError):
-                        d_amt = 0.0
+                        logger.error(f"Failed to report drained command #{cmd_id} DONE result to Cloud: {res_msg}")
                     try:
                         activity_history_repo.record_activity({
                             "command_id": cmd_id,
-                            "voucher_type": payload.get("voucher_type", "Sales Bill"),
-                            "party": payload.get("party_ledger") or payload.get("name", "Cash"),
+                            "voucher_type": act_vtype,
+                            "party": act_party,
                             "amount": d_amt,
                             "company": target_comp,
-                            "voucher_date": payload.get("date") or payload.get("voucherDate"),
+                            "voucher_date": act_payload.get("date") or act_payload.get("voucherDate"),
                             "status": "SUCCESS",
-                            "voucher_number": v_num,
+                            "voucher_number": done_ref,
                             "organization_id": curr_org or getattr(self.settings, "organization_id", "") or cloud_auth_service.organization_id or "",
                             "user_email": (curr_email or getattr(self.settings, "user_email", "") or cloud_auth_service.email or "").strip().lower(),
                             "device_id": curr_dev or getattr(self.settings, "device_id", "") or cloud_auth_service.device_id or "",
@@ -770,42 +1038,33 @@ class RemoteCommandWorker(QThread):
                     except Exception as act_err:
                         logger.warning(f"Drain success activity log failed: {act_err}")
 
-                    self.command_processed.emit(
-                        cmd_id,
-                        cmd_type,
-                        True,
-                        f"✅ Voucher #{v_num} for '{target_comp}' successfully auto-created in Tally!",
-                        {}
-                    )
-                elif res.get("should_queue"):
-                    voucher_queue_repo.mark_voucher_attempt(cmd_id, str(res.get("reason", "Company not ready")))
+                    self.command_processed.emit(cmd_id, cmd_type, True, toast_msg, {})
+
+                elif should_queue_retry:
+                    voucher_queue_repo.mark_voucher_attempt(cmd_id, err_reason or "Company not ready")
+                    # Pause lower-priority queued items for this company until this item succeeds
+                    blocked_companies_lower.add(comp_block_key)
+
                 else:
-                    voucher_queue_repo.mark_voucher_failed(cmd_id, str(res.get("reason", "Tally rejected")))
+                    voucher_queue_repo.mark_voucher_failed(cmd_id, err_reason or "Tally rejected")
                     ok_res, res_msg, _ = cloud_auth_service.send_command_result(
                         command_id=cmd_id,
                         status="FAILED",
-                        result={"failed": True, "reason": res.get("reason")},
-                        error_message=res.get("error")
+                        result={"failed": True, "reason": err_reason},
+                        error_message=err_message or err_reason,
                     )
                     if not ok_res:
-                        logger.error(f"Failed to report drained voucher #{cmd_id} FAILED result to Cloud: {res_msg}")
-                    d_err_amt: float = 0.0
-                    try:
-                        raw_err_amt = payload.get("amount")
-                        if raw_err_amt is not None:
-                            d_err_amt = float(raw_err_amt)
-                    except (ValueError, TypeError):
-                        d_err_amt = 0.0
+                        logger.error(f"Failed to report drained command #{cmd_id} FAILED result to Cloud: {res_msg}")
                     try:
                         activity_history_repo.record_activity({
                             "command_id": cmd_id,
-                            "voucher_type": payload.get("voucher_type", "Sales Bill"),
-                            "party": payload.get("party_ledger") or payload.get("name", "Cash"),
-                            "amount": d_err_amt,
+                            "voucher_type": act_vtype,
+                            "party": act_party,
+                            "amount": d_amt,
                             "company": target_comp,
-                            "voucher_date": payload.get("date") or payload.get("voucherDate"),
+                            "voucher_date": act_payload.get("date") or act_payload.get("voucherDate"),
                             "status": "FAILED",
-                            "error": res.get("reason"),
+                            "error": err_reason,
                             "organization_id": curr_org or getattr(self.settings, "organization_id", "") or cloud_auth_service.organization_id or "",
                             "user_email": (curr_email or getattr(self.settings, "user_email", "") or cloud_auth_service.email or "").strip().lower(),
                             "device_id": curr_dev or getattr(self.settings, "device_id", "") or cloud_auth_service.device_id or "",
@@ -817,8 +1076,8 @@ class RemoteCommandWorker(QThread):
                         cmd_id,
                         cmd_type,
                         False,
-                        f"Tally rejected voucher for {target_comp}: {res.get('reason')}",
-                        res.get("diagnostic") or {}
+                        f"Tally rejected command for {target_comp}: {err_reason}",
+                        diag_payload,
                     )
         except Exception as drain_err:
             logger.warning(f"Queue drain error: {drain_err}")

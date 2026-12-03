@@ -1,9 +1,7 @@
 from typing import List, Dict, Any, Tuple, Optional
 from datetime import datetime, timezone
-from pymongo import UpdateOne
 
 from shared.logging_config import get_logger
-from shared.db.mongo_client import get_collection
 from apps.backend.adapters.tally.request_builder import build_collection_xml
 from apps.backend.adapters.tally.response_parser import parse_metadata_response
 from apps.desktop_app.ui.threads.sync_handlers.common import chunk_list, safe_bulk_write
@@ -34,6 +32,8 @@ def sync_stock_items(worker, c_name: str, port: int, now_iso: str, org_oid, c_oi
     from shared.config import get_settings
     if extracted_stock_items and get_settings().direct_mongo_sync_enabled:
         try:
+            from pymongo import UpdateOne
+            from shared.db.mongo_client import get_collection
             s_col = get_collection("stock_items")
             stocks_col = get_collection("stocks")
             stockbal_col = get_collection("stockbalances")

@@ -23,17 +23,24 @@ class TallyClient:
         self._loop_clients: Dict[int, Tuple[Optional[weakref.ReferenceType[Any]], httpx.AsyncClient]] = {}
         self._loop_locks: Dict[int, Tuple[Optional[weakref.ReferenceType[Any]], Dict[str, asyncio.Lock]]] = {}
 
+    @staticmethod
+    def _is_dead_loop_ref(lref: Optional[weakref.ReferenceType[Any]]) -> bool:
+        if lref is None:
+            return False
+        loop_obj = lref()
+        return loop_obj is None or loop_obj.is_closed()
+
     def _prune_closed_loops_locked(self) -> None:
         dead_client_keys = [
             lid for lid, (lref, _) in self._loop_clients.items()
-            if (lref is not None and (lref() is None or lref().is_closed()))
+            if self._is_dead_loop_ref(lref)
         ]
         for lid in dead_client_keys:
             self._loop_clients.pop(lid, None)
 
         dead_lock_keys = [
             lid for lid, (lref, _) in self._loop_locks.items()
-            if (lref is not None and (lref() is None or lref().is_closed()))
+            if self._is_dead_loop_ref(lref)
         ]
         for lid in dead_lock_keys:
             self._loop_locks.pop(lid, None)
@@ -258,7 +265,7 @@ class TallyClient:
                     time.sleep(0.5 * (2 ** (attempt - 1)))
 
         if result is not None:
-            # Cooperative UI breathing pause outside lock so Tally stays responsive
+            
             time.sleep(0.03)
             return result
 

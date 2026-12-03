@@ -120,6 +120,17 @@ def execute_create_stock_item_command(
                     c_col.update_many(q, {"$set": upd_doc})
             except Exception as m_err:
                 logger.debug(f"Direct MongoDB stock item update notice: {m_err}")
+    elif res.get("should_queue"):
+        success = False
+        q_reason = res.get("reason") or res.get("message") or "Tally Prime is offline or company is not opened."
+        result_data = {
+            "should_queue": True,
+            "status": "QUEUED",
+            "company": norm_payload.get("company_name") or resolved_company,
+            "reason": q_reason,
+            "label": norm_payload.get("name") or "Item",
+        }
+        error_msg = q_reason
     else:
         success = False
         error_msg = res.get("error") or res.get("message") or "Failed to create stock item in Tally."
@@ -256,6 +267,17 @@ def execute_update_stock_item_command(
                 logger.info(f"Overwrote stock item '{item_name}' in MongoDB collections successfully without duplicate.")
         except Exception as m_err:
             logger.warning(f"MongoDB update notice for stock item '{item_name}': {m_err}")
+    elif res.get("should_queue"):
+        success = False
+        q_reason = res.get("reason") or res.get("message") or "Tally Prime is offline or company is not opened."
+        result_data = {
+            "should_queue": True,
+            "status": "QUEUED",
+            "company": norm_payload.get("company_name") or resolved_company,
+            "reason": q_reason,
+            "label": item_name or "Item",
+        }
+        error_msg = q_reason
     else:
         success = False
         error_msg = res.get("error") or res.get("message") or "Failed to update stock item in Tally."

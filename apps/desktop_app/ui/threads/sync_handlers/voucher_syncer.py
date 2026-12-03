@@ -2,13 +2,9 @@ from typing import List, Dict, Any, Tuple, Optional
 
 from datetime import datetime, timezone
 
-from pymongo import UpdateOne, UpdateMany
-
 
 
 from shared.logging_config import get_logger
-
-from shared.db.mongo_client import get_collection
 
 from apps.backend.adapters.tally.request_builder import build_collection_xml
 
@@ -428,6 +424,8 @@ def sync_vouchers(
             worker.progress_changed.emit(base_pct + 62, f"[{idx}/{total_companies}] Saving {len(extracted_vouchers)} voucher(s) locally...")
 
         try:
+            from pymongo import UpdateOne, UpdateMany
+            from shared.db.mongo_client import get_collection
 
             now_dt = datetime.now(timezone.utc)
 

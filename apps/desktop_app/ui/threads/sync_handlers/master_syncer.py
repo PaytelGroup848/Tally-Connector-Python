@@ -1,7 +1,5 @@
 from typing import List, Dict, Any, Tuple, Optional
-from pymongo import UpdateOne
 from shared.logging_config import get_logger
-from shared.db.mongo_client import get_collection
 from apps.backend.adapters.tally.request_builder import build_collection_xml
 from apps.backend.adapters.tally.response_parser import parse_metadata_response
 from apps.desktop_app.ui.threads.sync_handlers.common import chunk_list
@@ -13,6 +11,8 @@ def sync_groups(worker, c_name: str, port: int, now_iso: str, org_oid, c_oid):
     if not get_settings().direct_mongo_sync_enabled:
         return
     try:
+        from pymongo import UpdateOne
+        from shared.db.mongo_client import get_collection
         grp_xml = build_collection_xml("Group", ["NAME", "PARENT", "GUID", "ALTERID", "ISADDABLE", "ISSUBLEDGER", "NATUREOFGROUP"], company_name=c_name)
         ok_g, code_g, text_g, err_g = worker.tally_client.send_xml_request(worker.tally_host, port, grp_xml, timeout=30.0)
         if ok_g and code_g == 200:
@@ -53,6 +53,8 @@ def sync_godowns(worker, c_name: str, port: int, now_iso: str, org_oid, c_oid):
     if not get_settings().direct_mongo_sync_enabled:
         return
     try:
+        from pymongo import UpdateOne
+        from shared.db.mongo_client import get_collection
         gd_xml = build_collection_xml("Godown", ["NAME", "PARENT", "GUID", "ALTERID", "ADDRESS.LIST"], company_name=c_name)
         ok_gd, code_gd, text_gd, err_gd = worker.tally_client.send_xml_request(worker.tally_host, port, gd_xml, timeout=30.0)
         if ok_gd and code_gd == 200:
@@ -90,6 +92,8 @@ def sync_units(worker, c_name: str, port: int, now_iso: str, org_oid, c_oid):
     if not get_settings().direct_mongo_sync_enabled:
         return
     try:
+        from pymongo import UpdateOne
+        from shared.db.mongo_client import get_collection
         u_xml = build_collection_xml("Unit", ["NAME", "SYMBOL", "ORIGINALNAME", "DECIMALPLACES", "GUID", "ALTERID"], company_name=c_name)
         ok_u, code_u, text_u, err_u = worker.tally_client.send_xml_request(worker.tally_host, port, u_xml, timeout=30.0)
         if ok_u and code_u == 200:
@@ -128,6 +132,8 @@ def sync_stock_groups(worker, c_name: str, port: int, now_iso: str, org_oid, c_o
     if not get_settings().direct_mongo_sync_enabled:
         return
     try:
+        from pymongo import UpdateOne
+        from shared.db.mongo_client import get_collection
         sg_xml = build_collection_xml("StockGroup", ["NAME", "PARENT", "GUID", "ALTERID", "HSNCODE", "HSNDETAILS.LIST", "TARIFFLIST.LIST", "GSTDETAILS.LIST"], company_name=c_name)
         ok_sg, code_sg, text_sg, err_sg = worker.tally_client.send_xml_request(worker.tally_host, port, sg_xml, timeout=30.0)
         if ok_sg and code_sg == 200:
@@ -172,6 +178,8 @@ def sync_voucher_types(worker, c_name: str, port: int, now_iso: str, org_oid, c_
     if not get_settings().direct_mongo_sync_enabled:
         return
     try:
+        from pymongo import UpdateOne
+        from shared.db.mongo_client import get_collection
         vt_xml = build_collection_xml(
             "VoucherType",
             ["NAME", "PARENT", "NUMBERINGMETHOD", "ISDEEMEDPOSITIVE", "AFFECTSSTOCK", "ISACTIVE", "GUID", "ALTERID"],

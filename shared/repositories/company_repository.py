@@ -3,9 +3,6 @@ from datetime import datetime, timezone
 import uuid
 
 from shared.config import get_settings
-from shared.db.mongo_client import get_collection
-from shared.db.session import get_db_session
-from shared.db.models.company import CompanySyncConfig
 from shared.cloud.helpers import (
     get_local_checkpoint,
     set_local_checkpoint,
@@ -14,6 +11,23 @@ from shared.cloud.helpers import (
 from shared.logging_config import get_logger
 
 logger = get_logger("app.repositories.company")
+
+
+def get_collection(name: str):
+    """Lazy proxy preserving mock/patchability without importing pymongo at startup."""
+    from shared.db.mongo_client import get_collection as _get_collection
+    return _get_collection(name)
+
+
+def get_db_session(*args, **kwargs):
+    """Lazy proxy preserving mock/patchability without importing SQLAlchemy at startup."""
+    from shared.db.session import get_db_session as _get_db_session
+    return _get_db_session(*args, **kwargs)
+
+
+def _get_company_sync_config_model():
+    from shared.db.models.company import CompanySyncConfig
+    return CompanySyncConfig
 
 def get_all_company_configs(
     organization_id: Optional[str] = None,
@@ -125,6 +139,7 @@ def get_all_company_configs(
 
     # 3. Tertiary: Local SQLite Session
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             configs = session.query(CompanySyncConfig).all()
             if configs:
@@ -187,6 +202,7 @@ def get_enabled_company_configs(source_type: str) -> List[Dict[str, Any]]:
     """Fetches company configs for a given source type where is_sync_enabled == True."""
     # 1. SQLite session (used by unit tests and offline desktop state)
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             configs = (
                 session.query(CompanySyncConfig)
@@ -237,6 +253,7 @@ def get_enabled_company_configs(source_type: str) -> List[Dict[str, Any]]:
 def is_company_sync_enabled(source_type: str, company_name: str) -> bool:
     """Checks if sync is enabled for a specific company."""
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             cfg = (
                 session.query(CompanySyncConfig)
@@ -339,6 +356,7 @@ def upsert_company_config(
 
     # 3. Update SQLite session
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             cfg = (
                 session.query(CompanySyncConfig)
@@ -383,6 +401,7 @@ def set_company_sync_enabled(source_type: str, company_name: str, is_enabled: bo
             pass
 
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             cfg = (
                 session.query(CompanySyncConfig)
@@ -415,6 +434,7 @@ def delete_company_config(company_id_or_name: str) -> bool:
             pass
 
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             session.query(CompanySyncConfig).filter(
                 (CompanySyncConfig.company_name == company_id_or_name)
@@ -456,6 +476,7 @@ def update_company_last_alter_id(source_type: str, company_name: str, last_alter
 
     # 3. Update SQLite session
     try:
+        CompanySyncConfig = _get_company_sync_config_model()
         with get_db_session() as session:
             cfg = (
                 session.query(CompanySyncConfig)

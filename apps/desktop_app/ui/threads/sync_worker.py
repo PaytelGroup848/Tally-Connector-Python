@@ -10,13 +10,9 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import QThread, Signal
 
-from bson import ObjectId
-
 from shared.repositories.company_repository import get_all_company_configs, upsert_company_config
 
 from shared.logging_config import get_logger
-
-from shared.db.mongo_client import get_collection
 
 from shared.auth.cloud_auth_service import cloud_auth_service
 
@@ -57,6 +53,12 @@ from apps.desktop_app.ui.threads.sync_handlers import (
 
 
 logger = get_logger("app.threads.sync_worker")
+
+
+def get_collection(name: str):
+    """Lazy proxy preserving patch targets without loading pymongo in pure cloud mode."""
+    from shared.db.mongo_client import get_collection as _get_collection
+    return _get_collection(name)
 
 # Per-company monotonic timestamp of last full Master/Ledger/Stock/P&L extraction
 # so idle periodic auto-sync ticks do not hammer Tally with redundant heavy XML reports every 60s.
@@ -251,15 +253,18 @@ class BackgroundSyncWorker(QThread):
 
 
 
-    def _resolve_ids(self, c_name: str) -> Tuple[Optional[ObjectId], Optional[ObjectId]]:
+    def _resolve_ids(self, c_name: str) -> Tuple[Optional[Any], Optional[Any]]:
 
         from shared.config import get_settings
+
+        if not get_settings().direct_mongo_sync_enabled:
+            return None, None
+
+        from bson import ObjectId
 
         c_oid = None
 
         org_oid = None
-
-
 
         if get_settings().direct_mongo_sync_enabled:
 
@@ -1297,4 +1302,10 @@ class BackgroundSyncWorker(QThread):
             logger.error(f"Sync worker unexpected error: {exc}")
 
             self.sync_failed.emit(f"Sync failed: {exc}")
+
+        finally:
+
+            from shared.memory_trim import trim_process_memory
+
+            trim_process_memory(empty_working_set=True)
 

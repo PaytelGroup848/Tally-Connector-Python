@@ -5,14 +5,13 @@ Defines standard domain exceptions and FastAPI exception handlers to prevent raw
 from being exposed to end users in production.
 """
 
-from typing import Any, Dict, Optional
-from fastapi import FastAPI, Request, status
-from fastapi.responses import JSONResponse
-from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
+from typing import TYPE_CHECKING, Any, Dict, Optional
 from shared.constants import ErrorCode
 from shared.config import get_settings
 from shared.logging_config import get_logger
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 logger = get_logger("app.exceptions")
 
@@ -21,7 +20,7 @@ class AppException(Exception):
     def __init__(
         self,
         message: str,
-        status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR,
+        status_code: int = 500,
         error_code: ErrorCode = ErrorCode.INTERNAL_SERVER_ERROR,
         details: Optional[Dict[str, Any]] = None
     ):
@@ -33,35 +32,35 @@ class AppException(Exception):
 
 class ValidationError(AppException):
     def __init__(self, message: str = "Invalid request data", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_400_BAD_REQUEST, ErrorCode.VALIDATION_ERROR, details)
+        super().__init__(message, 400, ErrorCode.VALIDATION_ERROR, details)
 
 class ConfigurationError(AppException):
     def __init__(self, message: str = "Configuration error", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_500_INTERNAL_SERVER_ERROR, ErrorCode.CONFIGURATION_ERROR, details)
+        super().__init__(message, 500, ErrorCode.CONFIGURATION_ERROR, details)
 
 class NotFoundException(AppException):
     def __init__(self, message: str = "Resource not found", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_404_NOT_FOUND, ErrorCode.NOT_FOUND, details)
+        super().__init__(message, 404, ErrorCode.NOT_FOUND, details)
 
 class ConflictException(AppException):
     def __init__(self, message: str = "Resource conflict", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_409_CONFLICT, ErrorCode.CONFLICT, details)
+        super().__init__(message, 409, ErrorCode.CONFLICT, details)
 
 class AuthenticationError(AppException):
     def __init__(self, message: str = "Authentication failed", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_401_UNAUTHORIZED, ErrorCode.AUTHENTICATION_ERROR, details)
+        super().__init__(message, 401, ErrorCode.AUTHENTICATION_ERROR, details)
 
 class AuthorizationError(AppException):
     def __init__(self, message: str = "Permission denied", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_403_FORBIDDEN, ErrorCode.AUTHORIZATION_ERROR, details)
+        super().__init__(message, 403, ErrorCode.AUTHORIZATION_ERROR, details)
 
 class ExternalServiceError(AppException):
     def __init__(self, message: str = "External service error", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_502_BAD_GATEWAY, ErrorCode.EXTERNAL_SERVICE_ERROR, details)
+        super().__init__(message, 502, ErrorCode.EXTERNAL_SERVICE_ERROR, details)
 
 class ServiceUnavailableException(AppException):
     def __init__(self, message: str = "Service unavailable", details: Optional[Dict[str, Any]] = None):
-        super().__init__(message, status.HTTP_503_SERVICE_UNAVAILABLE, ErrorCode.SERVICE_UNAVAILABLE, details)
+        super().__init__(message, 503, ErrorCode.SERVICE_UNAVAILABLE, details)
 
 def create_error_payload(code: str, message: str, request_id: Optional[str] = None, details: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Builds standard error response dictionary."""
@@ -77,8 +76,12 @@ def create_error_payload(code: str, message: str, request_id: Optional[str] = No
         payload["error"]["details"] = details
     return payload
 
-def register_exception_handlers(app: FastAPI) -> None:
+def register_exception_handlers(app: "FastAPI") -> None:
     """Registers global exception handlers on a FastAPI application instance."""
+    from fastapi import Request, status
+    from fastapi.responses import JSONResponse
+    from fastapi.exceptions import RequestValidationError
+    from starlette.exceptions import HTTPException as StarletteHTTPException
 
     @app.exception_handler(AppException)
     async def app_exception_handler(request: Request, exc: AppException):

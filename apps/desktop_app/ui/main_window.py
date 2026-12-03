@@ -8,12 +8,9 @@ from PySide6.QtGui import QDesktopServices, QIcon
 from apps.desktop_app.ui.screens.login_screen import LoginScreen
 from apps.desktop_app.ui.screens.connection_probe_screen import ConnectionProbeScreen
 from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen
-from apps.desktop_app.ui.screens.profile_screen import ProfileScreen
-from apps.desktop_app.ui.screens.connection_settings_screen import ConnectionSettingsScreen
-from apps.desktop_app.ui.screens.system_requirement_screen import SystemRequirementScreen
-from apps.desktop_app.ui.screens.activity_history_screen import ActivityHistoryScreen
 from apps.desktop_app.ui.tray_icon import ConnectorSystemTray
 from shared.logging_config import get_logger
+from shared.memory_trim import trim_process_memory
 
 logger = get_logger("apps.desktop_app.ui.main_window")
 
@@ -81,36 +78,17 @@ class ConnectorMainWindow(QMainWindow):
         self.sc_dash.nav_requested.connect(self.handle_nav)
         self.sc_dash.web_view_clicked.connect(self.open_web_view)
 
-        self.sc_profile = ProfileScreen()
-        self.sc_profile.back_requested.connect(lambda: self.stack.setCurrentWidget(self.sc_dash))
-        self.sc_profile.nav_requested.connect(self.handle_nav)
-
-        self.sc_settings = ConnectionSettingsScreen()
-        self.sc_settings.back_requested.connect(self.on_settings_back)
-        self.sc_settings.nav_requested.connect(self.handle_nav)
-        self.sc_settings.settings_saved.connect(self.on_settings_saved)
-
-        self.sc_system = SystemRequirementScreen()
-        self.sc_system.back_requested.connect(lambda: self.stack.setCurrentWidget(self.sc_dash))
-        self.sc_system.nav_requested.connect(self.handle_nav)
-
-        self.sc_activity = ActivityHistoryScreen()
-        self.sc_activity.back_requested.connect(lambda: self.stack.setCurrentWidget(self.sc_dash))
-        self.sc_activity.nav_requested.connect(self.handle_nav)
+        self._sc_profile = None
+        self._sc_settings = None
+        self._sc_system = None
+        self._sc_activity = None
 
         self.stack.addWidget(self.sc_login)
         self.stack.addWidget(self.sc_probe)
         self.stack.addWidget(self.sc_dash)
-        self.stack.addWidget(self.sc_profile)
-        self.stack.addWidget(self.sc_settings)
-        self.stack.addWidget(self.sc_system)
-        self.stack.addWidget(self.sc_activity)
 
-        for sc in [self.sc_login, self.sc_probe, self.sc_dash, self.sc_profile, self.sc_settings, self.sc_system, self.sc_activity]:
-            if hasattr(sc.header, "minimize_clicked"):
-                sc.header.minimize_clicked.connect(self.hide)
-            if hasattr(sc.header, "close_clicked"):
-                sc.header.close_clicked.connect(self.close)
+        for sc in [self.sc_login, self.sc_probe, self.sc_dash]:
+            self._wire_screen_header(sc)
 
         # Check for active 24-hour session from Windows Credential Manager
         from shared.auth.cloud_auth_service import cloud_auth_service
@@ -120,6 +98,66 @@ class ConnectorMainWindow(QMainWindow):
             QTimer.singleShot(400, self.sc_probe.check_connection)
         else:
             self.stack.setCurrentWidget(self.sc_login)
+
+    def _wire_screen_header(self, sc):
+        if hasattr(sc, "header"):
+            if hasattr(sc.header, "minimize_clicked"):
+                sc.header.minimize_clicked.connect(self._minimize_to_tray)
+            if hasattr(sc.header, "close_clicked"):
+                sc.header.close_clicked.connect(self.close)
+
+    def _minimize_to_tray(self):
+        self.hide()
+        trim_process_memory(empty_working_set=True)
+
+    @property
+    def sc_profile(self):
+        if self._sc_profile is None:
+            from apps.desktop_app.ui.screens.profile_screen import ProfileScreen
+            sc = ProfileScreen()
+            sc.back_requested.connect(lambda: self.stack.setCurrentWidget(self.sc_dash))
+            sc.nav_requested.connect(self.handle_nav)
+            self._wire_screen_header(sc)
+            self.stack.addWidget(sc)
+            self._sc_profile = sc
+        return self._sc_profile
+
+    @property
+    def sc_settings(self):
+        if self._sc_settings is None:
+            from apps.desktop_app.ui.screens.connection_settings_screen import ConnectionSettingsScreen
+            sc = ConnectionSettingsScreen()
+            sc.back_requested.connect(self.on_settings_back)
+            sc.nav_requested.connect(self.handle_nav)
+            sc.settings_saved.connect(self.on_settings_saved)
+            self._wire_screen_header(sc)
+            self.stack.addWidget(sc)
+            self._sc_settings = sc
+        return self._sc_settings
+
+    @property
+    def sc_system(self):
+        if self._sc_system is None:
+            from apps.desktop_app.ui.screens.system_requirement_screen import SystemRequirementScreen
+            sc = SystemRequirementScreen()
+            sc.back_requested.connect(lambda: self.stack.setCurrentWidget(self.sc_dash))
+            sc.nav_requested.connect(self.handle_nav)
+            self._wire_screen_header(sc)
+            self.stack.addWidget(sc)
+            self._sc_system = sc
+        return self._sc_system
+
+    @property
+    def sc_activity(self):
+        if self._sc_activity is None:
+            from apps.desktop_app.ui.screens.activity_history_screen import ActivityHistoryScreen
+            sc = ActivityHistoryScreen()
+            sc.back_requested.connect(lambda: self.stack.setCurrentWidget(self.sc_dash))
+            sc.nav_requested.connect(self.handle_nav)
+            self._wire_screen_header(sc)
+            self.stack.addWidget(sc)
+            self._sc_activity = sc
+        return self._sc_activity
 
     def on_login_successful(self, mobile: str):
         if hasattr(self, "sc_dash") and self.sc_dash:
@@ -165,9 +203,9 @@ class ConnectorMainWindow(QMainWindow):
                     self.sc_dash.cleanup()
                 except Exception:
                     pass
-            if hasattr(self, "sc_profile") and self.sc_profile:
+            if getattr(self, "_sc_profile", None) is not None:
                 try:
-                    self.sc_profile.reset_fields()
+                    self._sc_profile.reset_fields()
                 except Exception:
                     pass
             if hasattr(self, "sc_login") and self.sc_login:
@@ -369,7 +407,7 @@ class ConnectorMainWindow(QMainWindow):
     def closeEvent(self, event):
         if not self.is_force_exit:
             event.ignore()
-            self.hide()
+            self._minimize_to_tray()
             self.tray_icon.show_toast(
                 "CtrlBooks",
                 "App is running in background system tray.",

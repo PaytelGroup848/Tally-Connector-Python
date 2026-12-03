@@ -1,8 +1,8 @@
 
 import os
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
-from pydantic import BaseModel, Field
 from shared.constants import APP_NAME, APP_VERSION, Environment
 
 SENSITIVE_KEYS: Set[str] = {
@@ -38,39 +38,40 @@ def load_env_file(filepath: Path) -> None:
             if key and key not in os.environ:
                 os.environ[key] = val
 
-class Settings(BaseModel):
-    app_name: str = Field(default=APP_NAME)
-    app_version: str = Field(default=APP_VERSION)
-    app_environment: Environment = Field(default=Environment.DEVELOPMENT)
-    debug: bool = Field(default=True)
-    log_level: str = Field(default="INFO")
-    host: str = Field(default="127.0.0.1")
-    port: int = Field(default=8000)
+@dataclass
+class Settings:
+    app_name: str = APP_NAME
+    app_version: str = APP_VERSION
+    app_environment: Environment = Environment.DEVELOPMENT
+    debug: bool = True
+    log_level: str = "INFO"
+    host: str = "127.0.0.1"
+    port: int = 8000
 
-    db_path: str = Field(default="data/ctrlbooks.db")
-    database_url: Optional[str] = Field(default=None)
-    mongo_db_url: Optional[str] = Field(default=None)
-    mongo_db_name: str = Field(default="test")
-    database_pool_size: int = Field(default=5)
-    database_max_overflow: int = Field(default=10)
-    database_pool_timeout: int = Field(default=30)
+    db_path: str = "data/ctrlbooks.db"
+    database_url: Optional[str] = None
+    mongo_db_url: Optional[str] = None
+    mongo_db_name: str = "test"
+    database_pool_size: int = 5
+    database_max_overflow: int = 10
+    database_pool_timeout: int = 30
 
-    log_dir: str = Field(default="logs")
-    log_max_bytes: int = Field(default=10 * 1024 * 1024)
-    log_backup_count: int = Field(default=5)
+    log_dir: str = "logs"
+    log_max_bytes: int = 10 * 1024 * 1024
+    log_backup_count: int = 5
 
-    tally_host: str = Field(default="127.0.0.1")
-    tally_port: int = Field(default=9000)
+    tally_host: str = "127.0.0.1"
+    tally_port: int = 9000
 
-    cloud_api_base_url: str = Field(default="https://connector.cloudata.in/api/connector")
-    gateway_url: str = Field(default="http://127.0.0.1:8000")
-    web_portal_url: str = Field(default="https://ctrlbooks.com")
+    cloud_api_base_url: str = "https://connector.cloudata.in/api/connector"
+    gateway_url: str = "http://127.0.0.1:8000"
+    web_portal_url: str = "https://ctrlbooks.com"
 
     jwt_secret: Optional[str] = None
     otp_provider_key: Optional[str] = None
-    resend_api_key: Optional[str] = Field(default=None)
-    sync_worker_count: int = Field(default=2)
-    direct_mongo_sync_enabled: bool = Field(default=False)
+    resend_api_key: Optional[str] = None
+    sync_worker_count: int = 2
+    direct_mongo_sync_enabled: bool = False
 
     @property
     def effective_mongo_url(self) -> str:
@@ -153,6 +154,15 @@ class Settings(BaseModel):
             raise ValueError("Database configuration (CTRLBOOKS_DB_PATH or DATABASE_URL) must not be empty.")
         if self.port < 1 or self.port > 65535:
             raise ValueError(f"Invalid PORT value: {self.port}")
+
+    def model_dump(self, mode: Optional[str] = None) -> Dict[str, Any]:
+        """Serializes settings to a plain JSON-safe dictionary without requiring Pydantic."""
+        raw = asdict(self)
+        if mode == "json":
+            for k, v in list(raw.items()):
+                if isinstance(v, Environment):
+                    raw[k] = v.value
+        return raw
 
     def get_masked_dict(self) -> Dict[str, Any]:
         """Returns a copy of the settings dictionary with sensitive values masked."""

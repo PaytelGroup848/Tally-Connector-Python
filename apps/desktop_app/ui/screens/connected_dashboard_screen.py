@@ -825,6 +825,8 @@ class ConnectedDashboardScreen(QWidget):
 
         # Automatically trigger quick company list refresh so new companies / insights are synced
         QTimer.singleShot(100, self.load_live_companies)
+        from shared.memory_trim import trim_process_memory
+        trim_process_memory(empty_working_set=not self.isVisible())
 
     def safe_update_progress(self, p_bar: QProgressBar, s_lbl: QLabel, val: int, txt: str):
         try:

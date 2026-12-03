@@ -353,16 +353,43 @@ class ImporterService:
         )
 
         ext_id = result.get("tallyExternalId") or result.get("guid") or f"TALLY-{ledger_name}"
+        should_queue = bool(result.get("should_queue", False))
+        calc_status = "SUCCESS" if result.get("success") else ("QUEUED" if should_queue else "FAILED")
         return {
-            "status": "SUCCESS" if result.get("success") else "FAILED",
+            "status": calc_status,
+            "should_queue": should_queue,
             "target": "TALLY",
             "name": ledger_name,
+            "company_name": clean_payload.get("company_name") or "",
             "tallyExternalId": ext_id,
             "guid": ext_id,
             "already_exists": result.get("already_exists", False),
+            "reason": result.get("reason") or result.get("message"),
             "message": result.get("message"),
             "error": result.get("error")
         }
+
+    async def _detect_stock_should_queue(
+        self, host: str, port: int, company: str, err_text: Optional[str] = None
+    ) -> tuple[bool, Optional[str]]:
+        """Checks whether a stock failure was caused by Tally being offline or target company closed."""
+        if getattr(self.tally_importer, "_last_stock_offline", False):
+            return True, f"Tally Prime is offline at {host}:{port}."
+        err_low = str(err_text or "").lower()
+        if any(k in err_low for k in ("timeout", "connection", "refused", "offline", "network", "http status 0")):
+            return True, str(err_text)
+        import inspect
+        check_fn = getattr(self.tally_importer, "check_tally_company_status", None)
+        if inspect.iscoroutinefunction(check_fn):
+            try:
+                is_online, is_loaded, open_comps = await check_fn(host, port, company)
+                if not is_online:
+                    return True, f"Tally Prime is offline at {host}:{port}."
+                if company and not is_loaded:
+                    return True, f"Company '{company}' is not currently open in Tally (Active: {', '.join(open_comps) or 'None'})."
+            except Exception:
+                pass
+        return False, None
 
     async def update_ledger(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Updates / alters an existing ledger (Bank, Party, Expense, Duty) explicitly in Tally Prime."""
@@ -403,20 +430,28 @@ class ImporterService:
         )
 
         ext_id = None
+        should_queue = False
+        q_reason = None
         if ok:
             ext_id = await self.tally_importer.fetch_stock_item_guid(host, port, company, item_name)
+        else:
+            should_queue, q_reason = await self._detect_stock_should_queue(host, port, company)
         if not ext_id:
             ext_id = f"TALLY-{item_name}"
 
+        calc_status = "SUCCESS" if ok else ("QUEUED" if should_queue else "FAILED")
         return {
-            "status": "SUCCESS" if ok else "FAILED",
+            "status": calc_status,
+            "should_queue": should_queue,
             "target": "TALLY",
             "name": item_name,
             "itemName": item_name,
+            "company_name": company,
             "tallyExternalId": ext_id,
             "guid": ext_id,
-            "message": f"Stock item '{item_name}' created in Tally" if ok else f"Failed to create stock item '{item_name}'",
-            "error": None if ok else f"Failed to ensure stock item '{item_name}'"
+            "reason": q_reason,
+            "message": f"Stock item '{item_name}' created in Tally" if ok else (q_reason or f"Failed to create stock item '{item_name}'"),
+            "error": None if ok else (q_reason or f"Failed to ensure stock item '{item_name}'")
         }
 
     async def update_stock_item(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -433,12 +468,21 @@ class ImporterService:
             item_data=clean_payload,
         )
 
+        should_queue = False
+        q_reason = None
+        if not ok:
+            should_queue, q_reason = await self._detect_stock_should_queue(host, port, company, err_text=err)
+
+        calc_status = "SUCCESS" if ok else ("QUEUED" if should_queue else "FAILED")
         return {
-            "status": "SUCCESS" if ok else "FAILED",
+            "status": calc_status,
+            "should_queue": should_queue,
             "target": "TALLY",
             "name": item_name,
-            "message": f"Stock item '{item_name}' updated in Tally" if ok else f"Failed to update stock item '{item_name}'",
-            "error": err if not ok else None
+            "company_name": company,
+            "reason": q_reason,
+            "message": f"Stock item '{item_name}' updated in Tally" if ok else (q_reason or f"Failed to update stock item '{item_name}'"),
+            "error": None if ok else (q_reason or err)
         }
 
     async def create_unit(self, payload: dict[str, Any]) -> dict[str, Any]:
