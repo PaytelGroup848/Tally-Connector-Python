@@ -84,6 +84,7 @@ def test_03_remote_command_worker_accepts_same_host_duplicate_device_id():
     executed = []
     with (
         patch("apps.desktop_app.ui.threads.command_worker.cloud_auth_service") as mock_auth,
+        patch("apps.desktop_app.ui.threads.command_worker.activity_history_repo.record_activity"),
         patch("apps.desktop_app.ui.threads.command_worker.resolve_active_tally_port", create=True, return_value=("127.0.0.1", 9000)),
         patch("shared.connection_config.resolve_active_tally_port", return_value=("127.0.0.1", 9000)),
         patch(
@@ -137,6 +138,7 @@ def test_05_dashboard_restarts_workers_after_logout_cleanup():
     with (
         patch("apps.desktop_app.ui.threads.command_worker.cloud_auth_service") as mock_worker_auth,
         patch("shared.auth.cloud_auth_service.cloud_auth_service") as mock_shared_auth,
+        patch.object(ConnectedDashboardScreen, "load_live_companies", lambda self: None),
     ):
         mock_worker_auth.access_token = None
         mock_shared_auth.is_authenticated = True

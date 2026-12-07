@@ -6,11 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 def _isolate_queue_file(monkeypatch, tmp_path):
     import shared.repositories.voucher_queue_repository as vqr
-    from shared.config import get_settings
 
     q_file = tmp_path / "pending_vouchers.json"
     monkeypatch.setattr(vqr, "QUEUE_CACHE_FILE", q_file)
-    monkeypatch.setattr(get_settings(), "direct_mongo_sync_enabled", False)
     return vqr.voucher_queue_repo
 
 
@@ -220,3 +218,37 @@ def test_05_incoming_voucher_defers_behind_pending_party_in_queue(monkeypatch, t
     assert worker.importer_service.import_voucher.called is False
     assert cloud_reports[0]["status"] == "WAITING_FOR_TALLY"
     assert [it["cmd_id"] for it in repo.get_pending_vouchers()] == ["p1", "v99"]
+
+
+def test_06_reconcile_pending_commands_pure_cloud_json(monkeypatch, tmp_path):
+    import apps.desktop_app.ui.threads.sync_handlers.reconciliation_syncer as rec_mod
+
+    repo = _isolate_queue_file(monkeypatch, tmp_path)
+    repo.enqueue_pending_voucher("cmd_p1", "CREATE_PARTY", {"name": "Alpha Traders"}, "Acme Co")
+    repo.enqueue_pending_voucher("cmd_v1", "CREATE_VOUCHER", {"voucherNumber": "INV-77"}, "Acme Co")
+    repo.enqueue_pending_voucher("cmd_keep", "CREATE_VOUCHER", {"voucherNumber": "INV-999"}, "Acme Co")
+
+    sent_results = []
+    monkeypatch.setattr(rec_mod.cloud_auth_service, "access_token", "tok")
+    monkeypatch.setattr(rec_mod.cloud_auth_service, "current_user", {})
+    monkeypatch.setattr(rec_mod.cloud_auth_service, "get_pending_commands", lambda: (True, "ok", []))
+    monkeypatch.setattr(
+        rec_mod.cloud_auth_service,
+        "send_command_result",
+        lambda **kwargs: (sent_results.append(kwargs) or True, "ok", {}),
+    )
+
+    rec_mod.reconcile_pending_commands(
+        worker=MagicMock(),
+        c_name="Acme Co",
+        org_oid="",
+        c_oid="",
+        extracted_ledgers=[{"name": "Alpha Traders"}],
+        extracted_stock_items=[],
+        extracted_vouchers=[{"voucherNumber": "INV-77"}],
+    )
+
+    assert [r["command_id"] for r in sent_results] == ["cmd_p1", "cmd_v1"]
+    assert all(r["status"] == "DONE" for r in sent_results)
+    remaining = repo.get_pending_vouchers(company_name="Acme Co")
+    assert [it["cmd_id"] for it in remaining] == ["cmd_keep"]

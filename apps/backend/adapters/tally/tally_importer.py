@@ -54,6 +54,7 @@ from apps.backend.adapters.tally.xml_builders import (
     is_bank_ledger_name,
     is_cash_ledger_name,
     is_expense_ledger_name,
+    is_tax_ledger_name,
     classify_safe_ledger_parent,
 )
 from apps.backend.adapters.tally.xml_builders.voucher_builder import (
@@ -430,23 +431,6 @@ class TallyImporter:
             self._known_ledgers[comp_key] = set()
         if clean_name.lower() in self._known_ledgers[comp_key]:
             return True
-
-        # Enterprise Safeguard 1: Inspect local DB to see if ledger already exists in this company (only if direct_mongo_sync_enabled)
-        from shared.config import get_settings
-        if get_settings().direct_mongo_sync_enabled:
-            try:
-                from shared.db.mongo_client import get_collection
-                l_col = get_collection("ledgers")
-                existing_doc = l_col.find_one({
-                    "company_name": company_name,
-                    "name": {"$regex": f"^{re.escape(clean_name)}$", "$options": "i"}
-                })
-                if existing_doc:
-                    # Ledger is already present in Tally! Do not alter its group.
-                    self._known_ledgers[comp_key].add(clean_name.lower())
-                    return True
-            except Exception:
-                pass
 
         # Enterprise Safeguard 2: Sanitize proposed parent against protected groups
         safe_parent = classify_safe_ledger_parent(clean_name, parent)
@@ -935,24 +919,6 @@ class TallyImporter:
         if clean.lower() in comp_map:
             return comp_map[clean.lower()]
 
-        from shared.config import get_settings
-        if get_settings().direct_mongo_sync_enabled:
-            try:
-                from shared.db.mongo_client import get_collection
-                g_col = get_collection("groups")
-                filter_query: dict[str, Any] = {
-                    "name": {"$regex": f"^{re.escape(clean)}$", "$options": "i"}
-                }
-                if company_name:
-                    filter_query["company_name"] = {"$regex": f"^{re.escape(company_name.strip())}$", "$options": "i"}
-                doc = g_col.find_one(filter_query)
-                if doc and doc.get("name"):
-                    matched_name = str(doc["name"]).strip()
-                    comp_map[clean.lower()] = matched_name
-                    return matched_name
-            except Exception:
-                pass
-
         return clean
 
     def lookup_canonical_ledger_name(self, company_name: str, ledger_name: str) -> str:
@@ -971,25 +937,6 @@ class TallyImporter:
 
         if clean.lower() in comp_map:
             return comp_map[clean.lower()]
-
-        # Try to resolve from local MongoDB ledgers collection (only if direct_mongo_sync_enabled)
-        from shared.config import get_settings
-        if get_settings().direct_mongo_sync_enabled:
-            try:
-                from shared.db.mongo_client import get_collection
-                l_col = get_collection("ledgers")
-                filter_query: dict[str, Any] = {
-                    "name": {"$regex": f"^{re.escape(clean)}$", "$options": "i"}
-                }
-                if company_name:
-                    filter_query["company_name"] = {"$regex": f"^{re.escape(company_name.strip())}$", "$options": "i"}
-                doc = l_col.find_one(filter_query)
-                if doc and doc.get("name"):
-                    matched_name = str(doc["name"]).strip()
-                    comp_map[clean.lower()] = matched_name
-                    return matched_name
-            except Exception:
-                pass
 
         return clean
 
@@ -1725,6 +1672,27 @@ class TallyImporter:
                         ledger_name=tax_name,
                         parent="Duties & Taxes"
                     )
+
+            for other_led in voucher_data.get("_calculated_other_ledgers", []):
+                other_name = str(other_led.get("name") or "").strip()
+                if not other_name:
+                    continue
+                if is_bank_ledger_name(other_name):
+                    other_parent = "Bank Accounts"
+                elif is_cash_ledger_name(other_name):
+                    other_parent = "Cash-in-hand"
+                elif is_tax_ledger_name(other_name):
+                    other_parent = "Duties & Taxes"
+                else:
+                    other_parent = "Indirect Expenses"
+                other_parent = classify_safe_ledger_parent(other_name, other_parent)
+                await self.ensure_ledger(
+                    host=host,
+                    port=port,
+                    company_name=company_name,
+                    ledger_name=other_name,
+                    parent=other_parent,
+                )
 
             if voucher_data.get("_has_round_off"):
                 await self.ensure_ledger(

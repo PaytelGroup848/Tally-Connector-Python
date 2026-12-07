@@ -48,14 +48,6 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
 
-    db_path: str = "data/ctrlbooks.db"
-    database_url: Optional[str] = None
-    mongo_db_url: Optional[str] = None
-    mongo_db_name: str = "test"
-    database_pool_size: int = 5
-    database_max_overflow: int = 10
-    database_pool_timeout: int = 30
-
     log_dir: str = "logs"
     log_max_bytes: int = 10 * 1024 * 1024
     log_backup_count: int = 5
@@ -71,22 +63,6 @@ class Settings:
     otp_provider_key: Optional[str] = None
     resend_api_key: Optional[str] = None
     sync_worker_count: int = 2
-    direct_mongo_sync_enabled: bool = False
-
-    @property
-    def effective_mongo_url(self) -> str:
-        """Returns valid MongoDB connection URI, strictly from config or environment variables."""
-        if self.mongo_db_url and self.mongo_db_url.strip():
-            return self.mongo_db_url.strip()
-        return os.getenv("CTRLBOOKS_DB_URL", os.getenv("MONGODB_URI", os.getenv("MONGO_URL", ""))).strip()
-
-    @property
-    def effective_database_url(self) -> str:
-        """Returns valid database URL for SQLAlchemy, falling back to SQLite db_path."""
-        if self.database_url and self.database_url.strip():
-            return self.database_url.strip()
-        clean_path = self.db_path.replace("\\", "/")
-        return f"sqlite:///{clean_path}"
 
     @property
     def cloud_api_url(self) -> str:
@@ -112,11 +88,6 @@ class Settings:
 
         log_lvl = os.getenv("LOG_LEVEL", "INFO" if env_mode == Environment.DEVELOPMENT else "WARNING").upper()
 
-        db_path_val = os.getenv("CTRLBOOKS_DB_PATH", "data/ctrlbooks.db")
-        db_url_val = os.getenv("DATABASE_URL", os.getenv("CTRLBOOKS_DATABASE_URL"))
-        mongo_url_val = os.getenv("CTRLBOOKS_DB_URL", os.getenv("MONGODB_URI", os.getenv("MONGO_URL")))
-        mongo_db_name_val = os.getenv("CTRLBOOKS_DB_NAME", "ctrlbooks")
-
         return cls(
             app_name=os.getenv("APP_NAME", APP_NAME),
             app_version=APP_VERSION,
@@ -125,13 +96,6 @@ class Settings:
             log_level=log_lvl,
             host=os.getenv("HOST", os.getenv("CTRLBOOKS_HOST", "127.0.0.1")),
             port=int(os.getenv("PORT", os.getenv("CTRLBOOKS_GATEWAY_PORT", "8000"))),
-            db_path=db_path_val,
-            database_url=db_url_val,
-            mongo_db_url=mongo_url_val,
-            mongo_db_name=mongo_db_name_val,
-            database_pool_size=int(os.getenv("DATABASE_POOL_SIZE", "5")),
-            database_max_overflow=int(os.getenv("DATABASE_MAX_OVERFLOW", "10")),
-            database_pool_timeout=int(os.getenv("DATABASE_POOL_TIMEOUT", "30")),
             log_dir=os.getenv("LOG_DIR", "logs"),
             log_max_bytes=int(os.getenv("LOG_MAX_BYTES", "10485760")),
             log_backup_count=int(os.getenv("LOG_BACKUP_COUNT", "5")),
@@ -143,15 +107,12 @@ class Settings:
             jwt_secret=os.getenv("JWT_SECRET"),
             otp_provider_key=os.getenv("OTP_PROVIDER_KEY"),
             sync_worker_count=int(os.getenv("SYNC_WORKER_COUNT", "2")),
-            direct_mongo_sync_enabled=parse_bool(os.getenv("DIRECT_MONGO_SYNC_ENABLED"), default=False),
         )
 
     def validate_required(self) -> None:
         """Validates that required settings exist and are valid."""
         if not self.app_name:
             raise ValueError("APP_NAME configuration must not be empty.")
-        if not self.db_path and not self.database_url:
-            raise ValueError("Database configuration (CTRLBOOKS_DB_PATH or DATABASE_URL) must not be empty.")
         if self.port < 1 or self.port > 65535:
             raise ValueError(f"Invalid PORT value: {self.port}")
 

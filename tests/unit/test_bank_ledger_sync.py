@@ -67,7 +67,7 @@ def test_cloud_sync_client_batch_with_bank_details(monkeypatch):
 
     captured_payload = {}
     class MockClient:
-        def post(self, url, json=None, headers=None):
+        def post(self, url, json=None, headers=None, timeout=None, **kwargs):
             nonlocal captured_payload
             captured_payload = json
             class MockResp:
@@ -764,7 +764,7 @@ def test_bank_ledger_empty_tag_trap_and_cloud_fallback(monkeypatch):
 
     captured_payload = {}
     class MockClient:
-        def post(self, url, json=None, headers=None):
+        def post(self, url, json=None, headers=None, timeout=None, **kwargs):
             nonlocal captured_payload
             captured_payload = json
             class MockResp:

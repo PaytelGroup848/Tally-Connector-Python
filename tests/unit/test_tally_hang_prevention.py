@@ -194,8 +194,6 @@ def test_sync_vouchers_skips_chk_xml_and_fallbacks_when_periodic_idle(monkeypatc
 def test_periodic_sync_skips_heavy_masters_when_idle_and_runs_on_new_voucher(monkeypatch, tmp_path):
     from apps.desktop_app.ui.threads import sync_worker as sw_mod
     import shared.cloud.helpers as cloud_helpers
-    from shared.config import get_settings
-
     sw_mod.clear_periodic_master_sync_cache()
 
     checkpoint_writes = []
@@ -219,9 +217,6 @@ def test_periodic_sync_skips_heavy_masters_when_idle_and_runs_on_new_voucher(mon
             "update_local_checkpoint",
             lambda *a, **k: checkpoint_writes.append((a, k)),
         )
-
-    settings = get_settings()
-    monkeypatch.setattr(settings, "direct_mongo_sync_enabled", False)
 
     worker = sw_mod.BackgroundSyncWorker(
         target_company="Demo Co",
@@ -325,15 +320,19 @@ def test_fetch_all_companies_skips_statistics_for_closed_registered_companies(mo
         lambda settings, return_port=True: ([{"name": "Open Co", "guid": "g1"}], True, 9000),
     )
 
+    import threading
+    test_tid = threading.get_ident()
     tally_stats_queried = []
     db_stats_queried = []
 
     def _fake_tally_stats(company_name, host="127.0.0.1", port=9000, timeout=5.0):
-        tally_stats_queried.append(company_name)
+        if threading.get_ident() == test_tid:
+            tally_stats_queried.append(company_name)
         return {"ledgers": 10, "vouchers": 20, "items": 5}
 
     def _fake_db_stats(company_name):
-        db_stats_queried.append(company_name)
+        if threading.get_ident() == test_tid:
+            db_stats_queried.append(company_name)
         return {"ledgers": 3, "vouchers": 7, "items": 2}
 
     monkeypatch.setattr(cfw, "fetch_tally_company_statistics", _fake_tally_stats)

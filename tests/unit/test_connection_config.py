@@ -1,5 +1,8 @@
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch, MagicMock
+import shared.connection_config as conn_mod
 from shared.connection_config import (
     load_connection_config,
     save_connection_config,
@@ -10,6 +13,15 @@ from shared.connection_config import (
 
 
 class TestConnectionConfig(unittest.TestCase):
+    def setUp(self):
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._cfg_patcher = patch.object(conn_mod, "CONFIG_FILE", Path(self._tmp_dir.name) / "connection_config.json")
+        self._cfg_patcher.start()
+
+    def tearDown(self):
+        self._cfg_patcher.stop()
+        self._tmp_dir.cleanup()
+
     def test_save_and_load_config(self):
         # Save a custom port (e.g. 9025 for shared cloud server)
         ok = save_connection_config(host="127.0.0.1", port=9025, sync_interval_minutes="15 mins", auto_connect=False)

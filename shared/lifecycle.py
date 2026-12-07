@@ -7,7 +7,6 @@ Provides standardized startup and shutdown sequence orchestration with structure
 from typing import Callable, List
 from shared.config import get_settings
 from shared.logging_config import get_logger
-from shared.database import initialize_database
 
 logger = get_logger("app.lifecycle")
 
@@ -33,9 +32,6 @@ class ApplicationLifecycle:
         logger.info(f"[{self.service_name}] Environment loaded: {settings.app_environment.value}")
         settings.validate_required()
         logger.info(f"[{self.service_name}] Configuration validated (Debug={settings.debug})")
-
-        logger.info(f"[{self.service_name}] Initializing core database & storage services")
-        initialize_database()
 
         for hook in self.startup_hooks:
             try:

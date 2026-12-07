@@ -97,7 +97,8 @@ def test_05_refresh_sync_interval_live_timer_update():
     from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen
 
     app = QApplication.instance() or QApplication([])
-    dash = ConnectedDashboardScreen()
+    with patch.object(ConnectedDashboardScreen, "load_live_companies", lambda self: None):
+        dash = ConnectedDashboardScreen()
 
     # 1. Default or 1 min -> 60,000 ms
     dash.refresh_sync_interval("1 min")

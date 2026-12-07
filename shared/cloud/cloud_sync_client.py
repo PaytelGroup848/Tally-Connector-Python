@@ -2,7 +2,6 @@ import httpx
 from typing import Dict, Any, Optional, Tuple, List
 from shared.logging_config import get_logger
 from shared.cloud.helpers import (
-    _safe_get_collection,
     format_tally_date,
     classify_ledger_type,
 )
@@ -131,29 +130,13 @@ class CloudSyncClient:
             fail_reason = last_link_err if last_link_err else f"Company '{company_name}' could not be registered on cloud account. Please check internet connection."
             return False, fail_reason, {}
 
-        # Persist the validated 24-character ObjectId into local checkpoint and MongoDB (if enabled)
+        # Persist the validated 24-character ObjectId into local checkpoint
         from shared.cloud.helpers import set_local_checkpoint
         set_local_checkpoint(
             company_key=target_cid,
             company_name=company_name,
             cloud_company_id=str(target_cid)
         )
-
-        from shared.config import get_settings
-        if get_settings().direct_mongo_sync_enabled:
-            try:
-                col = _safe_get_collection("companies")
-                if col is not None:
-                    col.update_one(
-                        {"$or": [{"company_name": company_name}, {"name": company_name}, {"tallyCompanyName": company_name}]},
-                        {"$set": {
-                            "cloud_company_id": str(target_cid),
-                            "company_guid": eff_guid
-                        }},
-                        upsert=True
-                    )
-            except Exception:
-                pass
 
         s_type = "INITIAL" if sync_type.upper() in ("INITIAL", "FULL") else "INCREMENTAL"
 
@@ -237,8 +220,17 @@ class CloudSyncClient:
 
         headers = {"Authorization": f"Bearer {self.access_token}", "Content-Type": "application/json"}
         
-        u_type = str(entity_type).upper()
-        if "LEDGER" in u_type:
+        u_type = str(entity_type or "").strip().upper()
+        if (
+            "VOUCHER_TYPE" in u_type
+            or "VOUCHERTYPE" in u_type
+            or "STOCK_GROUP" in u_type
+            or "STOCKGROUP" in u_type
+            or u_type in ("GROUP", "GROUPS", "GODOWN", "GODOWNS", "UNIT", "UNITS")
+        ):
+            logger.warning(f"Unsupported cloud sync entity_type '{entity_type}': backend /sync/batch has no contract for this entity.")
+            return False, f"Unsupported cloud entity type: {entity_type}", {}
+        elif "LEDGER" in u_type:
             norm_entity = "LEDGER"
         elif "STOCK" in u_type:
             norm_entity = "STOCK"
@@ -248,8 +240,11 @@ class CloudSyncClient:
             norm_entity = "CUSTOMER"
         elif "PL" in u_type or "PROFIT" in u_type:
             norm_entity = "PL_ACCOUNTS"
-        else:
+        elif u_type in ("VOUCHER", "VOUCHERS", "INVOICE", "INVOICES", "SALES", "PURCHASE", "PAYMENT", "RECEIPT", "CONTRA", "JOURNAL"):
             norm_entity = "VOUCHER"
+        else:
+            logger.warning(f"Unsupported cloud sync entity_type '{entity_type}': refusing to map unknown entity to VOUCHER.")
+            return False, f"Unsupported cloud entity type: {entity_type}", {}
 
         eff_full_replace = bool(is_full_replace) if is_full_replace is not None else bool(sync_type.upper() in ("INITIAL", "FULL"))
         eff_sync_type = "INITIAL" if eff_full_replace else "INCREMENTAL"

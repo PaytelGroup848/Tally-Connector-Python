@@ -389,8 +389,13 @@ class ConnectedDashboardScreen(QWidget):
             total_records = 0
 
             if registered_companies:
+                from shared.repositories.company_repository import is_company_hidden_from_dashboard
                 for c in registered_companies:
                     c_name = c.get("name") or c.get("company_name") or c.get("tallyCompanyName") or "Unnamed Company"
+                    c_id = str(c.get("id") or c.get("_id") or c.get("cloud_company_id") or "")
+                    if is_company_hidden_from_dashboard(c_name, cloud_company_id=c_id):
+                        displayed_names.add(str(c_name).strip().lower())
+                        continue
                     c_clean = str(c_name).strip().lower()
                     c_path = c.get("path") or (local_tally_map[c_clean]["path"] if c_clean in local_tally_map else "C:\\TallyPrime\\Data")
                     c_stats = c.get("stats")
@@ -403,9 +408,12 @@ class ConnectedDashboardScreen(QWidget):
                     total_active += 1
 
             if tally_comps:
+                from shared.repositories.company_repository import is_company_hidden_from_dashboard
                 for c in tally_comps:
                     c_name = c["name"]
                     c_clean = str(c_name).strip().lower()
+                    if is_company_hidden_from_dashboard(c_name):
+                        continue
                     if c_clean not in displayed_names:
                         c_stats = c.get("stats")
                         if c_stats:
@@ -942,6 +950,21 @@ class ConnectedDashboardScreen(QWidget):
         toast = ToastNotification(f"Synced configuration for '{name}'", "success", self)
         toast.show()
 
+    def restore_hidden_companies_for_reconnect(self):
+        """Restores hidden companies when the user explicitly reconnects Tally from Connection Probe."""
+        try:
+            from shared.cloud.helpers import get_all_local_checkpoints
+            from shared.repositories.company_repository import unhide_company_on_dashboard
+            for k, val in get_all_local_checkpoints().items():
+                if isinstance(val, dict) and val.get("hidden_from_dashboard"):
+                    unhide_company_on_dashboard(
+                        k,
+                        company_name=str(val.get("company_name") or k),
+                        cloud_company_id=str(val.get("cloud_company_id") or ""),
+                    )
+        except Exception as exc:
+            logger.debug(f"Restore hidden companies notice: {exc}")
+
     def handle_remove_company(self, name: str, card: Optional[CompanyCardFrame] = None):
         dialog = ConfirmDialog(
             title="Remove Company",
@@ -951,30 +974,12 @@ class ConnectedDashboardScreen(QWidget):
             parent=self
         )
         if dialog.exec():
-            logging.warning(f"Remove: Removing company '{name}'...")
+            logging.warning(f"Remove: Hiding company '{name}' from sync dashboard...")
             try:
-                import httpx
-                from shared.config import get_settings
-                gateway = get_settings().gateway_url.rstrip("/")
+                from shared.repositories.company_repository import hide_company_from_dashboard
+                hide_company_from_dashboard(name, company_name=name)
 
-                res = httpx.get(f"{gateway}/api/companies", timeout=2.0)
-                if res.status_code == 200:
-                    companies = res.json()
-                    target_id = None
-                    for c in companies:
-                        if c.get("name") == name:
-                            target_id = c.get("id")
-                            break
-                    if target_id is not None:
-                        del_res = httpx.delete(f"{gateway}/api/companies/{target_id}", timeout=2.0)
-                        if del_res.status_code == 200:
-                            logging.info(f"Remove: Successfully removed company '{name}' (ID: {target_id}).")
-                            toast = ToastNotification(f"Removed company '{name}'", "success", self)
-                            toast.show()
-                            self.load_live_companies()
-                            return
-
-                logging.info(f"Remove: Company '{name}' removed from UI cache.")
+                logging.info(f"Remove: Persisted hidden_from_dashboard=True for '{name}'.")
                 toast = ToastNotification(f"Removed company '{name}'", "success", self)
                 toast.show()
                 if card is not None:

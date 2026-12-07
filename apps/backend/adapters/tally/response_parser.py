@@ -9,15 +9,93 @@ from shared.logging_config import get_logger
 
 logger = get_logger("app.adapters.tally.parser")
 
+_RE_INVALID_XML_CHARS = re.compile(r'&#\d+;|[\x00-\x08\x0B\x0C\x0E-\x1F]')
+# Sanitize un-namespaced tag prefixes (e.g. <UDF:USERDESCRIPTION> -> <UDF_USERDESCRIPTION>) to prevent ParseError: unbound prefix
+_RE_UNBOUND_PREFIX = re.compile(r'<(/?[a-zA-Z0-9_\.]+):([a-zA-Z0-9_\.]+)((?:\s+[^>]*)?)>')
+_XML_STREAM_CHUNK_SIZE = 524288  # ~512 KB chunks for low-memory streaming parse
+
+
+def _sanitize_tally_xml(xml_text: str) -> str:
+    """Strips invalid numeric entities/control chars and normalizes unbound prefixes."""
+    clean = _RE_INVALID_XML_CHARS.sub('', xml_text)
+    return _RE_UNBOUND_PREFIX.sub(r'<\1_\2\3>', clean)
+
+
+def _iter_tally_elements(xml_text: str, target_tag: str, state: dict[str, Any]):
+    """
+    Streams target XML elements via ET.XMLPullParser and immediately clears each
+    element after consumption so large Tally exports never build a full DOM in RAM.
+    """
+    if not xml_text or not xml_text.strip():
+        return
+
+    parser = ET.XMLPullParser(["start", "end"])
+    stack: list[ET.Element] = []
+    target_depth = 0
+    total_len = len(xml_text)
+    pos = 0
+    closed = False
+
+    try:
+        while True:
+            if pos < total_len:
+                if total_len - pos <= _XML_STREAM_CHUNK_SIZE:
+                    split_at = total_len
+                else:
+                    split_at = xml_text.find("<", pos + _XML_STREAM_CHUNK_SIZE)
+                    if split_at == -1 or split_at <= pos:
+                        split_at = total_len
+                clean_chunk = _sanitize_tally_xml(xml_text[pos:split_at])
+                pos = split_at
+                parser.feed(clean_chunk)
+                clean_chunk = ""
+            elif not closed:
+                parser.close()
+                closed = True
+            else:
+                break
+
+            for event, elem in parser.read_events():
+                if event == "start":
+                    stack.append(elem)
+                    if elem.tag == target_tag:
+                        target_depth += 1
+                elif event == "end":
+                    if stack and stack[-1] is elem:
+                        stack.pop()
+                    if elem.tag == "LINEERROR" and elem.text:
+                        state["aborted"] = True
+                        return
+                    if elem.tag == target_tag:
+                        target_depth -= 1
+                        if target_depth == 0:
+                            try:
+                                yield elem
+                            finally:
+                                elem.clear()
+                                if stack:
+                                    try:
+                                        stack[-1].remove(elem)
+                                    except ValueError:
+                                        pass
+                    elif target_depth == 0:
+                        elem.clear()
+                        if stack:
+                            try:
+                                stack[-1].remove(elem)
+                            except ValueError:
+                                pass
+    except ET.ParseError:
+        state["aborted"] = True
+    finally:
+        stack.clear()
+
+
 def parse_tally_xml_response(xml_text: str) -> tuple[bool, ET.Element | None, str | None]:
     if not xml_text or not xml_text.strip():
         return False, None, "Empty response from Tally server."
 
-    clean_xml = re.sub(r'&#(0?[0-8]|1[124-9]|2[0-9]|3[01]);', '', xml_text)
-    clean_xml = re.sub(r'&#\d+;', '', clean_xml)
-    clean_xml = re.sub(r'[\x00-\x08\x0B\x0C\x0E-\x1F]', '', clean_xml)
-    # Sanitize un-namespaced tag prefixes (e.g. <UDF:USERDESCRIPTION> -> <UDF_USERDESCRIPTION>) to prevent ParseError: unbound prefix
-    clean_xml = re.sub(r'<(/?[a-zA-Z0-9_\.]+):([a-zA-Z0-9_\.]+)((?:\s+[^>]*)?)>', r'<\1_\2\3>', clean_xml)
+    clean_xml = _sanitize_tally_xml(xml_text)
 
     try:
         root = ET.fromstring(clean_xml)
@@ -398,66 +476,21 @@ def lookup_stock_item_details(item_name: str, company_name: str = "") -> dict[st
     if global_key in _ITEM_MASTER_LOOKUP_CACHE:
         return _ITEM_MASTER_LOOKUP_CACHE[global_key]
 
-    try:
-        from shared.config import get_settings
-        if get_settings().direct_mongo_sync_enabled:
-            from shared.db.mongo_client import get_mongo_db
-            db = get_mongo_db()
-            for col_name in ("stock_items", "items", "stocks"):
-                col = db[col_name]
-                doc = None
-                if company_name:
-                    doc = col.find_one({"company_name": company_name, "$or": [{"name": clean}, {"itemName": clean}]})
-                if not doc:
-                    doc = col.find_one({"$or": [{"name": clean}, {"itemName": clean}]})
-                if not doc:
-                    rgx = re.compile(f"^{re.escape(clean)}$", re.IGNORECASE)
-                    if company_name:
-                        doc = col.find_one({"company_name": company_name, "$or": [{"name": rgx}, {"itemName": rgx}]})
-                    if not doc:
-                        doc = col.find_one({"$or": [{"name": rgx}, {"itemName": rgx}]})
-                if doc:
-                    g_val = str(doc.get("guid") or doc.get("tallyExternalId") or doc.get("itemTallyExternalId") or "").strip()
-                    h_val = str(doc.get("hsnCode") or doc.get("hsn") or doc.get("hsn_code") or "").strip()
-                    u_val = str(doc.get("unit") or doc.get("baseUnits") or doc.get("uom") or doc.get("units") or "").strip()
-                    try:
-                        gst_val = float(doc.get("gstRate") or doc.get("gst_rate") or doc.get("taxRate") or doc.get("tax_rate") or 0.0)
-                    except (ValueError, TypeError):
-                        gst_val = 0.0
-                    if not h_val or gst_val <= 0.0:
-                        p_grp = str(doc.get("parent") or doc.get("group") or "").strip()
-                        if p_grp:
-                            grp_doc = db.stock_groups.find_one({"name": p_grp})
-                            if grp_doc:
-                                if not h_val:
-                                    h_val = str(grp_doc.get("hsnCode") or grp_doc.get("hsn") or grp_doc.get("hsn_code") or "").strip()
-                                if gst_val <= 0.0:
-                                    try:
-                                        gst_val = float(grp_doc.get("gstRate") or grp_doc.get("gst_rate") or grp_doc.get("taxRate") or 0.0)
-                                    except (ValueError, TypeError):
-                                        pass
-                    res = {"guid": g_val, "hsnCode": h_val, "unit": u_val, "gstRate": gst_val}
-                    _ITEM_MASTER_LOOKUP_CACHE[c_key] = res
-                    _ITEM_MASTER_LOOKUP_CACHE[global_key] = res
-                    return res
-    except Exception as exc:
-        logger.debug(f"lookup_stock_item_details error for '{item_name}': {exc}")
-
     res = {"guid": "", "hsnCode": "", "unit": "", "gstRate": 0.0}
     _ITEM_MASTER_LOOKUP_CACHE[c_key] = res
     return res
 
 
 def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]]:
-    is_ok, root, err = parse_tally_xml_response(xml_text)
-    if not is_ok or root is None:
+    if not xml_text or not xml_text.strip():
         return []
 
     items = []
     xml_tag = tag_name.upper().replace(" ", "").replace("_", "")
+    stream_state: dict[str, Any] = {"aborted": False}
 
     if xml_tag in ("LEDGER", "LEDGERS"):
-        for elem in root.findall(".//LEDGER"):
+        for elem in _iter_tally_elements(xml_text, "LEDGER", stream_state):
             item_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not item_name:
                 name_elem = find_first(elem, "NAME", "LEDGER.LIST/NAME")
@@ -674,7 +707,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("VOUCHER", "VOUCHERS"):
-        for elem in root.findall(".//VOUCHER"):
+        for elem in _iter_tally_elements(xml_text, "VOUCHER", stream_state):
             if not elem.attrib and not list(elem) and elem.text and elem.text.strip().isdigit():
                 continue
 
@@ -1205,7 +1238,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("STOCKITEM", "STOCKITEMS", "STOCK_ITEM", "STOCK_ITEMS"):
-        for elem in root.findall(".//STOCKITEM"):
+        for elem in _iter_tally_elements(xml_text, "STOCKITEM", stream_state):
             item_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not item_name:
                 name_elem = find_first(elem, "NAME", "STOCKITEM.LIST/NAME")
@@ -1377,7 +1410,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
                 }
 
     elif xml_tag in ("GROUP", "GROUPS"):
-        for elem in root.findall(".//GROUP"):
+        for elem in _iter_tally_elements(xml_text, "GROUP", stream_state):
             g_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not g_name:
                 name_elem = elem.find("NAME")
@@ -1417,7 +1450,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("GODOWN", "GODOWNS"):
-        for elem in root.findall(".//GODOWN"):
+        for elem in _iter_tally_elements(xml_text, "GODOWN", stream_state):
             gd_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not gd_name:
                 name_elem = elem.find("NAME")
@@ -1455,7 +1488,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("UNIT", "UNITS"):
-        for elem in root.findall(".//UNIT"):
+        for elem in _iter_tally_elements(xml_text, "UNIT", stream_state):
             u_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not u_name:
                 name_elem = find_first(elem, "NAME", "ORIGINALNAME")
@@ -1494,7 +1527,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("COSTCENTRE", "COSTCENTRES", "COST_CENTRE", "COST_CENTRES"):
-        for elem in root.findall(".//COSTCENTRE"):
+        for elem in _iter_tally_elements(xml_text, "COSTCENTRE", stream_state):
             cc_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not cc_name:
                 name_elem = elem.find("NAME")
@@ -1527,7 +1560,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("STOCKGROUP", "STOCKGROUPS", "STOCK_GROUP", "STOCK_GROUPS"):
-        for elem in root.findall(".//STOCKGROUP"):
+        for elem in _iter_tally_elements(xml_text, "STOCKGROUP", stream_state):
             sg_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not sg_name:
                 name_elem = elem.find("NAME")
@@ -1604,7 +1637,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("STOCKCATEGORY", "STOCKCATEGORIES", "STOCK_CATEGORY", "STOCK_CATEGORIES"):
-        for elem in root.findall(".//STOCKCATEGORY"):
+        for elem in _iter_tally_elements(xml_text, "STOCKCATEGORY", stream_state):
             sc_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not sc_name:
                 name_elem = elem.find("NAME")
@@ -1637,7 +1670,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     elif xml_tag in ("STOCKGROUP", "STOCKGROUPS", "STOCK_GROUP", "STOCK_GROUPS"):
-        for elem in root.findall(".//STOCKGROUP"):
+        for elem in _iter_tally_elements(xml_text, "STOCKGROUP", stream_state):
             sg_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not sg_name:
                 name_elem = find_first(elem, "NAME", "STOCKGROUP.LIST/NAME")
@@ -1678,7 +1711,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             })
 
     else:
-        for elem in root.findall(f".//{xml_tag}"):
+        for elem in _iter_tally_elements(xml_text, xml_tag, stream_state):
             item_name = elem.get("NAME") or elem.get("RESERVEDNAME")
             if not item_name:
                 name_elem = find_first(elem, "NAME", f"{xml_tag}.LIST/NAME")
@@ -1712,5 +1745,7 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
                 }
             })
 
+    if stream_state.get("aborted"):
+        return []
     return items
 

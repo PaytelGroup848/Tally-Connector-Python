@@ -1,95 +1,100 @@
-# CtrlBooks — Foundation Architecture Guide (Module 1)
+# CtrlBooks — Foundation & Stack Overview
 
-This document describes the production foundation created in **Module 1** for the **CtrlBooks** desktop & microservices platform.
-
----
-
-## 1. Core Architecture Principles
-
-1. **Centralized Configuration**: All system settings and environment variables are loaded, validated, and managed via `shared/config.py`.
-2. **Structured Logging & Masking**: All components use standard structured logging with UTF-8 log rotation (`logs/app.log`) and automatic secret masking for API keys, passwords, and tokens.
-3. **Correlation ID Tracking**: Every HTTP request receives a unique `X-Request-ID` header (or propagates an incoming one) for end-to-end tracing across gateway, microservices, and desktop client.
-4. **Standardized Responses**: External API endpoints return consistent JSON envelopes:
-   - **Success**: `{"success": true, "data": ..., "message": "...", "request_id": "..."}`
-   - **Error**: `{"success": false, "error": {"code": "...", "message": "..."}, "request_id": "..."}`
-5. **Global Error Handling**: Domain exceptions (`AppException`, `ValidationError`, `NotFoundException`, `ServiceUnavailableException`) prevent raw Python stack traces from exposing internal details in production.
-6. **Real Health Monitoring**: Health endpoints reflect actual component state (Config, Logging, Database) without returning fake business data.
+This document describes the active foundation, configuration, authentication, cloud communication, and release workflow of **CtrlBooks**.
 
 ---
 
-## 2. Shared Foundation Components (`shared/`)
+## 1. Current Technology Stack
 
-| Module | File | Purpose |
-|---|---|---|
-| **Constants** | `shared/constants.py` | Defines error codes (`VALIDATION_ERROR`, `NOT_FOUND`, etc.), environments, and default service ports (8000–8009). |
-| **Config** | `shared/config.py` | Environment loader (`Settings`) supporting `.env`, validation, default fallbacks, and secret masking (`get_masked_dict()`). |
-| **Logging** | `shared/logging_config.py` | Structured logger setup with `RotatingFileHandler` (UTF-8, 10MB limit), console handler, and `SecretMaskingFilter`. |
-| **Exceptions** | `shared/exceptions.py` | Base domain exception classes and FastAPI global exception handlers. |
-| **Response** | `shared/response.py` | Standardized success and error response payload builders. |
-| **Middleware** | `shared/middleware.py` | `RequestIDMiddleware` for generating/propagating `X-Request-ID`. |
-| **Lifecycle** | `shared/lifecycle.py` | Standardized application startup/shutdown sequence logger & manager. |
-| **Health** | `shared/health.py` | Real component health status (`/api/health`) and app metadata (`/api/app/info`). |
+| Layer | Technologies |
+|---|---|
+| **Desktop GUI & Workers** | Python 3.14, PySide6 (`QtCore`, `QtGui`, `QtWidgets`, `QtNetwork`, `QtSvg`), `psutil` |
+| **Tally Prime Integration** | Direct HTTP/TDL XML (`httpx` + `xml.etree.ElementTree`) serialized via `shared/tally_lock.py` |
+| **Cloud Communication** | `httpx` (thread-local client pooling in `CloudAuthService`) & `requests` (`OTAUpdater`, `CloudClient`) |
+| **Local Persistence** | Atomic JSON files in `data/` & `~/.ctrlbooks/` + Windows Credential Manager (`advapi32.dll` DPAPI) |
+| **OTA Distribution Gateway** | FastAPI + Uvicorn ASGI server (`apps/backend/gateway/main.py`, Port `8000`) |
+| **Packaging & Installer** | PyInstaller (`apps/desktop_app/ctrlbooks.spec`) + Inno Setup (`installer/ctrlbooks_setup.iss`) |
+| **Automated Testing** | `pytest` with temp-path and in-memory WinCred isolation (`tests/conftest.py`) |
 
 ---
 
-## 3. Environment & Configuration Variables
+## 2. Dependency Structure
 
-Configure settings via environment variables or a `.env` file in the project root:
+Dependencies are separated into three files:
+
+- **`requirements.txt`**: Desktop runtime dependencies (`httpx`, `psutil`, `requests`, `PySide6`).
+- **`apps/backend/requirements.txt`**: Backend OTA Gateway dependencies (`fastapi`, `uvicorn[standard]`, `httpx`, `pydantic`).
+- **`requirements-dev.txt`**: Development, build, and test dependencies (`-r requirements.txt`, `-r apps/backend/requirements.txt`, `pytest`, `pyinstaller`).
+
+Install commands:
+
+```powershell
+# Desktop app runtime only
+pip install -r requirements.txt
+
+# OTA Gateway server only
+pip install -r apps/backend/requirements.txt
+
+# Full development, testing, and EXE release build environment
+pip install -r requirements-dev.txt
+```
+
+---
+
+## 3. Core Shared & Desktop Architecture
+
+- **Desktop Entry (`apps/desktop_app/main.py`)**: Initializes PySide6 `QApplication`, Fusion light palette protection, global crash handler (`app.crash_handler`), and `ConnectorMainWindow`.
+- **Main Window (`apps/desktop_app/ui/main_window.py`)**: Manages screen navigation (`LoginScreen`, `ConnectionProbeScreen`, `ConnectedDashboardScreen`, `ProfileScreen`, `ConnectionSettingsScreen`, `SystemRequirementScreen`, `ActivityHistoryScreen`), tray icon actions, web portal launch, and scheduled OTA checks.
+- **Sync Pipeline (`apps/desktop_app/ui/threads/sync_worker.py` & `sync_handlers/`)**:
+  - `BackgroundSyncWorker` extracts open company ledgers (`ledger_syncer.py`), stock items (`stock_syncer.py`), P&L accounts (`pl_syncer.py`), and vouchers (`voucher_syncer.py`), pushes batched records (`cloud_push_syncer.py`), reconciles pending commands (`reconciliation_syncer.py`), and trims working-set memory (`shared/memory_trim.py`).
+- **2-Way Command Execution (`apps/desktop_app/ui/threads/command_worker.py`)**:
+  - `RemoteCommandWorker` maintains a background heartbeat (`_heartbeat_loop`) and polls Cloud `/commands`, executes Party/Item/Voucher commands in `Priority + FIFO` order via `command_handlers/` -> `ImporterService` -> `TallyImporter`, and queues offline Tally commands to `pending_vouchers.json`.
+- **Backend OTA Gateway (`apps/backend/gateway/main.py`)**:
+  - Serves `GET /version`, `GET /api/version`, `GET /downloads/{filename}` (allowlisted `.exe`, `.msi`, `.zip` installers with GZip bypass to preserve `Content-Length`), `GET /health`, `GET /api/health`, and `GET /api/app/info`.
+
+---
+
+## 4. Authentication & Session Flow
+
+1. User enters email on `LoginScreen`; desktop calls `POST {cloud_api_base_url}/auth/send-otp` via `CloudAuthService`.
+2. User submits OTP; desktop calls `POST {cloud_api_base_url}/auth/verify-otp` with `deviceId` (persisted in `device_id.json`).
+3. Cloud returns `accessToken`, `refreshToken`, and user/subscription metadata.
+4. `CloudAuthService` persists the session for 15 days (`SESSION_LIFETIME_SECONDS`) in **Windows Credential Manager** (`shared/auth/win_credential_store.py`, target `CtrlBooks:UserSession`), with automatic JWT refresh on HTTP 401 (`POST /auth/refresh`).
+
+---
+
+## 5. Configuration & Environment Variables
+
+Settings are loaded in `shared/config.py` (`Settings.load_from_env()`):
 
 ```ini
 APP_NAME="CtrlBooks"
-APP_VERSION="1.0.0"
-APP_ENVIRONMENT=development  # 'development' or 'production'
-DEBUG=true                   # Forced to false in production mode
-LOG_LEVEL=INFO               # Log level: DEBUG, INFO, WARNING, ERROR
+APP_ENVIRONMENT=development   # 'development', 'production', or 'testing'
+DEBUG=true                    # Forced false in production
+LOG_LEVEL=INFO
 
 HOST=127.0.0.1
-PORT=8000
-CTRLBOOKS_DB_PATH=data/ctrlbooks.db
-
-LOG_DIR=logs
-LOG_MAX_BYTES=10485760
-LOG_BACKUP_COUNT=5
+PORT=8000                     # OTA Gateway port
 
 CTRLBOOKS_TALLY_HOST=127.0.0.1
 CTRLBOOKS_TALLY_PORT=9000
-BUSY_DATA_PATH=C:\BUSYWIN\DATA
+CTRLBOOKS_CLOUD_API_URL=https://connector.cloudata.in/api/connector
+CTRLBOOKS_WEB_PORTAL_URL=https://ctrlbooks.com
 ```
+
+*(Note: `.env` is intentionally excluded from `apps/desktop_app/ctrlbooks.spec` so server secrets are never bundled into `ctrlbooks.exe`.)*
 
 ---
 
-## 4. How to Run & Test
+## 6. Build, Release & Test Workflow
 
-### Run Unit & Integration Tests
 ```powershell
-python -m unittest discover -s tests -p "test_*.py"
+# Run full unit test suite (isolated from real user data & WinCred)
+python -u -m pytest -v
+
+# Build standalone ctrlbooks.exe only
+python -u scripts/build_desktop.py
+
+# Build full EXE + Windows Setup Installer (dist/CtrlBooks_Setup_v<version>.exe)
+python -u scripts/build_release.py
 ```
-
-### Run Full Verification Suite
-Runs unit tests, boots all 10 microservices, tests health check, app info, request ID propagation, and pipeline execution:
-```powershell
-python scripts/verify_all.py
-```
-
-### Run Backend Microservices
-```powershell
-python scripts/run_all.py
-```
-
----
-
-## 5. Standard Endpoints Added in Module 1
-
-- **GET `/api/app/info`**: Returns real application name, version, environment mode, and masked configuration settings.
-- **GET `/api/health`** / **GET `/health`**: Returns real foundation health status (Config, Logging, Database) and downstream microservice status.
-
----
-
-## 6. Integration Rules for Future Modules
-
-When building future business modules (Authentication, Tally/BUSY extractors, Sync Engine, Notifications):
-1. **Never hardcode settings**: Always obtain configuration via `from shared.config import get_settings`.
-2. **Use category loggers**: Obtain loggers using `from shared.logging_config import get_logger; logger = get_logger("app.modulename")`.
-3. **Throw domain exceptions**: Raise exceptions from `shared.exceptions` (e.g. `raise ValidationError(...)` or `raise NotFoundException(...)`).
-4. **Pass Request ID**: Include `request_id` or `X-Request-ID` header when making inter-service HTTP requests.
-5. **No dummy health returns**: Only report health status for systems that are actually connected and verified.

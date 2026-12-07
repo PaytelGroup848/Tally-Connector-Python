@@ -3,7 +3,9 @@ from unittest.mock import MagicMock, patch
 from shared.cloud.helpers import set_local_checkpoint, get_local_checkpoint
 from apps.desktop_app.ui.threads.sync_handlers.voucher_syncer import sync_vouchers
 
-def test_voucher_alter_id_decoupled_from_master_alter():
+def test_voucher_alter_id_decoupled_from_master_alter(tmp_path, monkeypatch):
+    import shared.cloud.helpers as helpers
+    monkeypatch.setattr(helpers, "SYNC_CHECKPOINTS_FILE", tmp_path / "sync_checkpoints.json")
     comp = "Unit Test Decouple Co"
     # Given a company checkpoint where masters (ledgers/items) alter ID is 215,
     # but vouchers have never synced (last_voucher_alter_id = 0)
@@ -32,6 +34,7 @@ def test_self_healing_voucher_extraction_recovers_when_checkpoint_exceeds_tally(
     mock_worker = MagicMock()
     mock_worker.tally_host = "127.0.0.1"
     mock_worker.tally_client = MagicMock()
+    mock_worker.is_periodic = False
     
     # 1. Delta request with from_alter_id=210 returns 0 vouchers (simulating Tally filtering them out)
     # 2. Self-healing check returns 2 vouchers with alterid 1 and 2

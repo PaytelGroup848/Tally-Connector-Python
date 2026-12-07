@@ -824,6 +824,159 @@ class TestImporterServiceUnit(unittest.TestCase):
         self.assertNotIn("<LEDGERNAME>GST 18%</LEDGERNAME>", xml)
         self.assertIn("<AMOUNT>90.00</AMOUNT>", xml)
 
+    def test_34_web_ledgers_other_add_preserves_auto_gst_and_balances(self):
+        """New web payload `ledgers` (category=other, effect=add, numeric taxes) preserves auto-GST and grandTotal."""
+        import xml.etree.ElementTree as ET
+
+        payload = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Sales",
+            "partyLedger": "Bababab",
+            "date": "2026-12-07",
+            "voucherNumber": "ROM/2026-2027/0005258",
+            "items": [
+                {
+                    "itemName": "bottle",
+                    "quantity": 7458,
+                    "rate": 125,
+                    "units": "pices",
+                    "discount": 0,
+                    "amount": 932250,
+                    "gstRate": 18,
+                    "taxAmount": 167805,
+                }
+            ],
+            "ledgers": [
+                {
+                    "ledgerName": "Freight Charges",
+                    "category": "other",
+                    "calculationType": "amount",
+                    "value": 540,
+                    "effect": "add",
+                    "amount": 540,
+                }
+            ],
+            "subTotal": 932250,
+            "taxes": 167805,
+            "otherLedgerAmount": 540,
+            "grandTotal": 1100595,
+        }
+        xml = build_voucher_import_xml(payload)
+        self.assertIn("<LEDGERNAME>CGST 9%</LEDGERNAME>", xml)
+        self.assertIn("<LEDGERNAME>SGST 9%</LEDGERNAME>", xml)
+        self.assertIn("<LEDGERNAME>Freight Charges</LEDGERNAME>", xml)
+        self.assertIn("<AMOUNT>540.00</AMOUNT>", xml)
+        self.assertIn("<AMOUNT>-1100595.00</AMOUNT>", xml)
+
+        root = ET.fromstring(xml)
+        ledger_sum = sum(float(n.findtext("AMOUNT")) for n in root.findall(".//VOUCHER/LEDGERENTRIES.LIST"))
+        inv_sum = sum(float(n.findtext("AMOUNT")) for n in root.findall(".//VOUCHER/INVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST"))
+        self.assertAlmostEqual(ledger_sum + inv_sum, 0.0, places=2)
+
+    def test_35_web_ledgers_effect_less_and_purchase_signs(self):
+        """`effect=less` emits Debit on Sales and Credit on Purchase while balancing double entry."""
+        import xml.etree.ElementTree as ET
+
+        sales_payload = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Sales",
+            "partyLedger": "Local Dealer",
+            "items": [{"itemName": "Pipes", "quantity": 1, "rate": 1000.0, "gstRate": 18}],
+            "ledgers": [
+                {"ledgerName": "Special Discount", "category": "other", "calculationType": "amount", "value": 80, "effect": "less", "amount": 80},
+            ],
+            "grandTotal": 1100,
+        }
+        sales_xml = build_voucher_import_xml(sales_payload)
+        self.assertIn("<LEDGERNAME>Special Discount</LEDGERNAME>", sales_xml)
+        self.assertIn("<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>\n                    <AMOUNT>-80.00</AMOUNT>", sales_xml)
+        self.assertIn("<AMOUNT>-1100.00</AMOUNT>", sales_xml)
+        root_s = ET.fromstring(sales_xml)
+        self.assertAlmostEqual(
+            sum(float(n.findtext("AMOUNT")) for n in root_s.findall(".//VOUCHER/LEDGERENTRIES.LIST"))
+            + sum(float(n.findtext("AMOUNT")) for n in root_s.findall(".//VOUCHER/INVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")),
+            0.0,
+            places=2,
+        )
+
+        purchase_payload = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Purchase",
+            "partyLedger": "Steel Supplier",
+            "items": [{"itemName": "Steel", "quantity": 1, "rate": 1000.0, "gstRate": 18}],
+            "ledgers": [
+                {"ledgerName": "Loading Charges", "category": "other", "effect": "add", "amount": 50},
+                {"ledgerName": "Trade Discount", "category": "other", "effect": "less", "amount": 30},
+            ],
+        }
+        purchase_xml = build_voucher_import_xml(purchase_payload)
+        self.assertIn("<AMOUNT>-50.00</AMOUNT>", purchase_xml)
+        self.assertIn("<AMOUNT>30.00</AMOUNT>", purchase_xml)
+        self.assertIn("<AMOUNT>1200.00</AMOUNT>", purchase_xml)
+        root_p = ET.fromstring(purchase_xml)
+        self.assertAlmostEqual(
+            sum(float(n.findtext("AMOUNT")) for n in root_p.findall(".//VOUCHER/LEDGERENTRIES.LIST"))
+            + sum(float(n.findtext("AMOUNT")) for n in root_p.findall(".//VOUCHER/INVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST")),
+            0.0,
+            places=2,
+        )
+
+    def test_36_explicit_gst_in_ledgers_avoids_double_tax_and_ensures_safe_parents(self):
+        """Explicit GST in `ledgers` prevents duplicate auto-GST, and non-tax ledgers avoid Duties & Taxes."""
+        payload = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Sales",
+            "partyLedger": "Local Dealer",
+            "items": [{"itemName": "Pipes", "quantity": 1, "rate": 1000.0, "gstRate": 18}],
+            "ledgers": [
+                {"ledgerName": "CGST 9%", "category": "gst", "effect": "add", "amount": 90},
+                {"ledgerName": "SGST 9%", "category": "gst", "effect": "add", "amount": 90},
+                {"ledgerName": "Bank of India", "category": "other", "effect": "add", "amount": 25},
+                {"ledgerName": "Packing Charges", "category": "other", "calculationType": "percentage", "value": 5, "effect": "add"},
+            ],
+        }
+        xml = build_voucher_import_xml(payload)
+        self.assertEqual(xml.count("<LEDGERNAME>CGST 9%</LEDGERNAME>"), 1)
+        self.assertEqual(xml.count("<LEDGERNAME>SGST 9%</LEDGERNAME>"), 1)
+        self.assertIn("<LEDGERNAME>Packing Charges</LEDGERNAME>", xml)
+        self.assertIn("<AMOUNT>50.00</AMOUNT>", xml)
+        self.assertIn("<AMOUNT>-1255.00</AMOUNT>", xml)
+
+        from unittest.mock import AsyncMock, patch
+        importer = TallyImporter()
+        ensured_calls = []
+
+        async def fake_ensure_ledger(host, port, company_name, ledger_name, parent="Sundry Debtors", extra_info=None):
+            ensured_calls.append((ledger_name, parent))
+            return True
+
+        loop = asyncio.new_event_loop()
+        try:
+            with patch.object(importer, "check_tally_company_status", new=AsyncMock(return_value=(True, True, ["Haryana Manufacturer"]))), \
+                 patch.object(importer, "ensure_voucher_type", new=AsyncMock(return_value=(True, "Sales"))), \
+                 patch.object(importer, "ensure_ledger", side_effect=fake_ensure_ledger), \
+                 patch.object(importer, "ensure_stock_item", new=AsyncMock(return_value=True)), \
+                 patch.object(importer, "fetch_voucher_guid", new=AsyncMock(return_value="GUID-36")), \
+                 patch.object(importer.client, "send_xml_request_async", new=AsyncMock(return_value=(True, 200, "<RESPONSE><CREATED>1</CREATED></RESPONSE>", None))):
+                res = loop.run_until_complete(importer.import_voucher("127.0.0.1", 9000, dict(payload)))
+        finally:
+            loop.close()
+
+        self.assertTrue(res["success"])
+        parent_map = dict(ensured_calls)
+        self.assertEqual(parent_map.get("CGST 9%"), "Duties & Taxes")
+        self.assertEqual(parent_map.get("SGST 9%"), "Duties & Taxes")
+        self.assertEqual(parent_map.get("Bank of India"), "Bank Accounts")
+        self.assertEqual(parent_map.get("Packing Charges"), "Indirect Expenses")
+
 
 if __name__ == "__main__":
     unittest.main()

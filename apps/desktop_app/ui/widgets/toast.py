@@ -21,56 +21,58 @@ _TOAST_THEMES = {
 
 
 class ToastNotification(QWidget):
-    def __init__(self, message: str, toast_type: str = "success", parent=None, duration_ms: int = 4000):
+    def __init__(self, message: str, toast_type: str = "success", parent=None, duration_ms: int = 2500):
         super().__init__(parent)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.ToolTip
             | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         bg, fg, border, icon_bg, icon = _TOAST_THEMES.get(toast_type, _TOAST_THEMES["success"])
 
-        # Outer transparent wrapper reserves padding for the card's drop shadow so corners stay artifact-free
+        # Compact outer wrapper reserving minimal padding for subtle corner shadow
         root_layout = QVBoxLayout(self)
-        root_layout.setContentsMargins(12, 10, 12, 14)
+        root_layout.setContentsMargins(6, 4, 6, 6)
 
         self.card = QFrame(self)
         self.card.setObjectName("ToastCard")
         self.card.setStyleSheet(f"""
             QFrame#ToastCard {{
                 background-color: {bg};
-                border: 1.5px solid {border};
-                border-radius: 10px;
+                border: 1px solid {border};
+                border-radius: 7px;
             }}
         """)
 
         try:
             shadow = QGraphicsDropShadowEffect(self.card)
-            shadow.setBlurRadius(18)
-            shadow.setColor(QColor(15, 23, 42, 45))
-            shadow.setOffset(0, 4)
+            shadow.setBlurRadius(10)
+            shadow.setColor(QColor(15, 23, 42, 32))
+            shadow.setOffset(0, 2)
             self.card.setGraphicsEffect(shadow)
         except Exception:
             pass
 
         card_layout = QHBoxLayout(self.card)
-        card_layout.setContentsMargins(12, 9, 16, 9)
-        card_layout.setSpacing(10)
+        card_layout.setContentsMargins(8, 5, 11, 5)
+        card_layout.setSpacing(6)
 
         self.icon_badge = QLabel(icon, self.card)
-        self.icon_badge.setFixedSize(20, 20)
+        self.icon_badge.setFixedSize(14, 14)
         self.icon_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_badge.setStyleSheet(f"""
             QLabel {{
                 background-color: {icon_bg};
                 color: #FFFFFF;
                 border: none;
-                border-radius: 10px;
-                font-size: 11px;
-                font-weight: 900;
+                border-radius: 7px;
+                font-size: 9px;
+                font-weight: 800;
             }}
         """)
         card_layout.addWidget(self.icon_badge, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -80,17 +82,17 @@ class ToastNotification(QWidget):
         self.lbl.setStyleSheet(f"""
             QLabel {{
                 color: {fg};
-                font-weight: 700;
-                font-size: 12px;
+                font-weight: 600;
+                font-size: 10.5px;
                 border: none;
                 background: transparent;
             }}
         """)
-        # Only wrap genuinely long messages; short notices stay cleanly single-line instead of collapsing width
-        max_text_width = 420
+        # Keep compact width so toast stays sleek and unobtrusive at screen edge
+        max_text_width = 250
         measure_font = self.lbl.font()
-        measure_font.setPixelSize(12)
-        measure_font.setBold(True)
+        measure_font.setPixelSize(11)
+        measure_font.setWeight(measure_font.Weight.DemiBold)
         if QFontMetrics(measure_font).horizontalAdvance(clean_msg) > max_text_width:
             self.lbl.setWordWrap(True)
             self.lbl.setFixedWidth(max_text_width)
@@ -100,7 +102,7 @@ class ToastNotification(QWidget):
         card_layout.addWidget(self.lbl, 1, Qt.AlignmentFlag.AlignVCenter)
         root_layout.addWidget(self.card)
 
-        self.setMaximumWidth(560)
+        self.setMaximumWidth(310)
         self.destroyed.connect(self._cleanup_active)
 
         QTimer.singleShot(duration_ms, self.close)
@@ -124,14 +126,14 @@ class ToastNotification(QWidget):
 
             if screen:
                 geo = screen.availableGeometry()
-                margin_x = 24
-                margin_y = 24
+                margin_x = 12
+                margin_y = 12
 
                 # Calculate vertical offset for stacking multiple active toasts
                 offset_y = 0
                 for t in _active_toasts:
                     if t is not self and t.isVisible():
-                        offset_y += t.height() + 8
+                        offset_y += t.height() + 5
 
                 x = geo.x() + geo.width() - self.width() - margin_x
                 y = geo.y() + geo.height() - self.height() - margin_y - offset_y
@@ -155,7 +157,7 @@ class ToastNotification(QWidget):
         super().closeEvent(event)
 
     @classmethod
-    def show_toast(cls, parent, message: str, toast_type: str = "success", duration_ms: int = 3500):
+    def show_toast(cls, parent, message: str, toast_type: str = "success", duration_ms: int = 2500):
         """Helper to create, position, and show a toast notification in bottom-right corner."""
         try:
             toast = cls(message, toast_type=toast_type, parent=parent, duration_ms=duration_ms)

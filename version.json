@@ -1,11 +1,11 @@
 {
-  "version": "1.0.5",
-  "latestVersion": "1.0.5",
-  "latest_version": "1.0.5",
-  "minVersion": "1.0.5",
-  "releaseNotes": "CtrlBooks Release v1.0.5 - 90s cloud sync_batch timeout with 3x retry backoff, Priority + FIFO offline queue (Party -> Item -> Voucher auto-drain on Tally open), anti-hang Tally Prime optimization, and low-memory runtime footprint.",
-  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.5.exe",
-  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.5.exe",
-  "sha256": "f3bcc30b9e1632776c0186d21a7d5edb3c070da40b740ee524662ceb479e4fce",
+  "version": "1.0.6",
+  "latestVersion": "1.0.6",
+  "latest_version": "1.0.6",
+  "minVersion": "1.0.6",
+  "releaseNotes": "CtrlBooks Release v1.0.6 - Streaming low-memory XML parsing & sync working-set trimming, pure cloud DB-free connector architecture, and compact non-intrusive toast notifications.",
+  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.6.exe",
+  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.6.exe",
+  "sha256": "37c94311c05c153599d128e05d9517c029188734b82d6d308df760cd978446d5",
   "mandatory": false
 }

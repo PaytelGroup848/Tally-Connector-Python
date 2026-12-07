@@ -7,10 +7,10 @@ from shared.config import get_settings
 
 class TestPureCloudSyncAndMatching:
 
-    def test_01_direct_mongo_sync_enabled_is_false(self):
-        """Verifies that direct_mongo_sync_enabled is strictly False by default."""
+    def test_01_settings_has_no_direct_mongo_sync_flag(self):
+        """Verifies Pure Cloud runtime configuration has no legacy DB flags."""
         settings = get_settings()
-        assert settings.direct_mongo_sync_enabled is False
+        assert not hasattr(settings, "direct_mongo_sync_enabled")
 
     def test_02_company_name_matching_exact(self):
         """Verifies exact case-insensitive trimmed match."""
@@ -268,12 +268,7 @@ class TestPureCloudSyncAndMatching:
         worker._reconcile_pending_commands = MagicMock()
         worker._resolve_ids = MagicMock(return_value=(None, None))
 
-        with patch("apps.desktop_app.ui.threads.sync_worker.get_collection") as mock_gc:
-            mock_col = MagicMock()
-            # Current checkpoint is 150
-            mock_col.find_one.return_value = {"company_name": "Test Co", "last_voucher_alter_id": 150}
-            mock_gc.return_value = mock_col
-
+        with patch("shared.cloud.helpers.set_local_checkpoint") as mock_set_cp:
             ok, err = worker._sync_single_company(
                 {"company_name": "Test Co", "company_guid": "guid-123"},
                 1, 1, 9000, [{"name": "Test Co", "guid": "guid-123"}]
@@ -282,8 +277,8 @@ class TestPureCloudSyncAndMatching:
             # Sync must fail
             assert ok is False
             assert "Cloud sync incomplete" in err
-            # Checkpoint must NOT be updated (update_one must never be called)
-            assert mock_col.update_one.called is False
+            # Local checkpoint must NOT be updated on partial batch failure
+            mock_set_cp.assert_not_called()
 
 
 
@@ -326,6 +321,7 @@ class TestPureCloudSyncAndMatching:
     @patch("shared.auth.cloud_auth_service.cloud_auth_service")
     def test_15_get_all_company_configs_pure_cloud(self, mock_auth):
         """Verifies get_all_company_configs loads canonical companies from Cloud API in pure cloud mode."""
+        import shared.repositories.company_repository as company_repo
         from shared.repositories.company_repository import get_all_company_configs
 
         mock_auth.is_authenticated = True
@@ -339,13 +335,11 @@ class TestPureCloudSyncAndMatching:
             }
         ])
 
-        with patch("shared.repositories.company_repository.get_collection") as mock_gc:
-            configs = get_all_company_configs()
-            assert len(configs) == 1
-            assert configs[0]["company_name"] == "Beta Global Inc. (Haryana)"
-            assert configs[0]["cloud_company_id"] == "670000000000000000000001"
-            # MongoDB collection must NEVER be queried in pure cloud mode!
-            mock_gc.assert_not_called()
+        configs = get_all_company_configs()
+        assert len(configs) == 1
+        assert configs[0]["company_name"] == "Beta Global Inc. (Haryana)"
+        assert configs[0]["cloud_company_id"] == "670000000000000000000001"
+        assert not hasattr(company_repo, "get_collection")
 
     def test_16_cloud_sync_client_normalized_name_matching(self):
         """Verifies CloudSyncClient.sync_start matches company names despite whitespace differences."""

@@ -11,7 +11,6 @@ class TestCloudAuthService(unittest.TestCase):
 
     def setUp(self):
         self.auth_svc = CloudAuthService(base_url="https://connector.cloudata.in/api/connector")
-        self.auth_svc.sync_user_to_mongodb = MagicMock()
         def mock_save(access_token, refresh_token=None, user=None):
             self.auth_svc.access_token = access_token
             self.auth_svc.refresh_token_val = refresh_token

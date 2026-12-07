@@ -45,5 +45,33 @@ class TestHealthAndErrors(unittest.TestCase):
         self.assertEqual(e_res["error"]["code"], "VALIDATION_ERROR")
         self.assertEqual(e_res["request_id"], "r2")
 
+    def test_gateway_downloads_blocks_private_files(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from fastapi.testclient import TestClient
+        import apps.backend.gateway.main as gw_main
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "CtrlBooks_Setup_v1.0.6.exe").write_bytes(b"MZ-INSTALLER")
+            (tmp / ".env").write_text("JWT_SECRET=secret", encoding="utf-8")
+            (tmp / "sync_checkpoints.json").write_text("{}", encoding="utf-8")
+            (tmp / "ctrlbooks.db").write_bytes(b"SQLite format 3\x00")
+            (tmp / "main.py").write_text("print(1)", encoding="utf-8")
+            internal_dir = tmp / "ctrlbooks" / "_internal"
+            internal_dir.mkdir(parents=True)
+            (internal_dir / ".env").write_text("JWT_SECRET=secret", encoding="utf-8")
+
+            with patch.object(gw_main, "_dl_dir", tmp):
+                client = TestClient(gw_main.app)
+                self.assertEqual(client.get("/downloads/CtrlBooks_Setup_v1.0.6.exe").status_code, 200)
+                self.assertEqual(client.get("/downloads/.env").status_code, 404)
+                self.assertEqual(client.get("/downloads/sync_checkpoints.json").status_code, 404)
+                self.assertEqual(client.get("/downloads/ctrlbooks.db").status_code, 404)
+                self.assertEqual(client.get("/downloads/main.py").status_code, 404)
+                self.assertEqual(client.get("/downloads/ctrlbooks/_internal/.env").status_code, 404)
+                self.assertEqual(client.get("/downloads/..%2Frequirements.txt").status_code, 404)
+
 if __name__ == "__main__":
     unittest.main()

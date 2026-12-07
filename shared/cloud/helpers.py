@@ -1,4 +1,6 @@
 import os
+import sys
+import shutil
 import threading
 import uuid
 
@@ -17,70 +19,83 @@ from shared.cloud.voucher_group_resolver import build_pl_ledger_group_map, resol
 
 logger = get_logger("app.cloud.helpers")
 
+DATA_PATH_CONFLICTS: List[Dict[str, str]] = []
 
 
-def _safe_get_collection(name: str):
+def get_data_path_conflicts() -> List[Dict[str, str]]:
+    """Returns recorded split-directory data file conflicts without modifying any files."""
+    return [dict(c) for c in DATA_PATH_CONFLICTS]
 
-    """Lazily and safely retrieves MongoDB collection without failing at import time."""
 
+def _record_data_path_conflict(filename: str, primary_path: Path, fallback_path: Path, active_path: Path) -> None:
     try:
-
-        from shared.db.mongo_client import get_collection
-
-        return get_collection(name)
-
-    except Exception as exc:
-
-        logger.debug(f"MongoDB collection '{name}' access notice: {exc}")
-
-        return None
-
+        if primary_path.resolve() == fallback_path.resolve():
+            return
+        if primary_path.read_bytes() == fallback_path.read_bytes():
+            return
+    except Exception:
+        pass
+    entry = {
+        "filename": filename,
+        "primary_path": str(primary_path),
+        "fallback_path": str(fallback_path),
+        "active_path": str(active_path),
+    }
+    if entry not in DATA_PATH_CONFLICTS:
+        DATA_PATH_CONFLICTS.append(entry)
+    logger.warning(
+        f"Data path conflict detected for '{filename}': both '{primary_path}' and '{fallback_path}' "
+        f"exist with different contents. Keeping existing '{active_path}' untouched without merging."
+    )
 
 
 def _get_writable_data_file(filename: str) -> Path:
 
-    """Returns a writable Path for app data storage across all environments."""
+    """Returns a consistent writable Path across manual launch, Windows Startup, and tests."""
+    # Frozen packaged builds (e.g. Windows Startup CWD=System32 vs manual CWD={app})
+    # must resolve data relative to the executable directory so both share one data dir.
+    if getattr(sys, "frozen", False):
+        base_dir = Path(sys.executable).resolve().parent
+    else:
+        base_dir = Path.cwd()
 
-    local_path = Path("data") / filename
-
-    try:
-
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-
-        test_file = local_path.parent / ".perm_check"
-
-        test_file.touch(exist_ok=True)
-
-        test_file.unlink(missing_ok=True)
-
-        return local_path
-
-    except Exception:
-
-        pass
-
-
-
-    import os
-
+    primary_path = base_dir / "data" / filename
     local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-
     fallback = Path(local_app_data) / "CtrlBooks" / "data" / filename
 
     try:
-
-        fallback.parent.mkdir(parents=True, exist_ok=True)
-
-        return fallback
-
+        primary_path.parent.mkdir(parents=True, exist_ok=True)
+        test_file = primary_path.parent / ".perm_check"
+        test_file.touch(exist_ok=True)
+        test_file.unlink(missing_ok=True)
+        if getattr(sys, "frozen", False):
+            if primary_path.exists() and fallback.exists():
+                _record_data_path_conflict(filename, primary_path, fallback, primary_path)
+            elif not primary_path.exists() and fallback.exists():
+                # Preserve legacy LOCALAPPDATA file from earlier Startup launches without overwriting primary
+                try:
+                    shutil.copy2(fallback, primary_path)
+                except Exception:
+                    pass
+        return primary_path
     except Exception:
+        pass
 
+    try:
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        if getattr(sys, "frozen", False):
+            if primary_path.exists() and fallback.exists():
+                _record_data_path_conflict(filename, primary_path, fallback, fallback)
+            elif not fallback.exists() and primary_path.exists():
+                try:
+                    shutil.copy2(primary_path, fallback)
+                except Exception:
+                    pass
+        return fallback
+    except Exception:
         import tempfile
-
         tmp = Path(tempfile.gettempdir()) / "CtrlBooks" / "data" / filename
-
         tmp.parent.mkdir(parents=True, exist_ok=True)
-
         return tmp
 
 
@@ -111,11 +126,9 @@ def _write_checkpoints_atomic(all_cps: Dict[str, Any]) -> None:
 
 
 def get_all_local_checkpoints() -> Dict[str, Any]:
-    """Retrieves all persisted local sync checkpoints without touching MongoDB."""
+    """Retrieves all persisted local sync checkpoints in Pure Cloud JSON mode."""
     with _CHECKPOINT_LOCK:
         target = SYNC_CHECKPOINTS_FILE
-        if not target.exists() and Path("data/sync_checkpoints.json").exists():
-            target = Path("data/sync_checkpoints.json")
         if target.exists():
             try:
                 with open(target, "r", encoding="utf-8") as f:
@@ -441,12 +454,6 @@ def get_or_create_device_id() -> str:
     """Returns persistent unique hardware device identifier."""
 
     target_file = DEVICE_CONFIG_FILE
-
-    if not target_file.exists() and Path("data/device_id.json").exists():
-
-        target_file = Path("data/device_id.json")
-
-
 
     if target_file.exists():
 

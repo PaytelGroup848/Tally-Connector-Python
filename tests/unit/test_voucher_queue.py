@@ -2,10 +2,13 @@
 Unit tests for Smart Pending Voucher Queue and Multi-Tenant Isolation.
 """
 
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
 import asyncio
 
+import shared.repositories.voucher_queue_repository as vq_mod
 from shared.repositories.voucher_queue_repository import voucher_queue_repo
 from apps.backend.adapters.tally.tally_importer import TallyImporter
 from apps.backend.services.importer_service import ImporterService
@@ -14,6 +17,9 @@ from apps.backend.services.importer_service import ImporterService
 class TestVoucherQueueUnit(unittest.TestCase):
 
     def setUp(self):
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        self._q_patcher = patch.object(vq_mod, "QUEUE_CACHE_FILE", Path(self._tmp_dir.name) / "pending_vouchers.json")
+        self._q_patcher.start()
         self.test_cmd_id = "test_cmd_12345"
         self.test_company = "Tarun Enterprise (25-26)"
         self.test_email = "testuser@example.com"
@@ -30,6 +36,8 @@ class TestVoucherQueueUnit(unittest.TestCase):
     def tearDown(self):
         voucher_queue_repo.delete_pending_voucher(self.test_cmd_id)
         voucher_queue_repo.delete_pending_voucher("test_cmd_99999")
+        self._q_patcher.stop()
+        self._tmp_dir.cleanup()
 
     def test_01_enqueue_and_retrieve_pending_voucher(self):
         """Tests that vouchers are enqueued and retrievable by tenant and company."""

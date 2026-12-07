@@ -14,7 +14,7 @@ class ActivityHistoryRepository:
         LOCAL_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     def record_activity(self, activity: Dict[str, Any]) -> None:
-        """Records an incoming cloud/web sync command activity to MongoDB and local cache."""
+        """Records an incoming cloud/web sync command activity to local cache."""
         now_dt = datetime.now()
 
         from shared.config import get_settings
@@ -71,15 +71,6 @@ class ActivityHistoryRepository:
             "error": activity.get("error"),
         }
 
-        from shared.config import get_settings
-        if get_settings().direct_mongo_sync_enabled:
-            try:
-                from shared.db.mongo_client import get_collection
-                col = get_collection("incoming_commands_history")
-                col.insert_one(dict(doc))
-            except Exception as exc:
-                logger.debug(f"MongoDB activity record skipped: {exc}")
-
         try:
             history = self._load_local_history()
             history.insert(0, doc)
@@ -114,28 +105,6 @@ class ActivityHistoryRepository:
             or ""
         ).strip().lower()
 
-        # Build isolation query
-        and_clauses = []
-        if target_org:
-            and_clauses.append({"$or": [{"organization_id": target_org}, {"organizationId": target_org}]})
-        if target_email:
-            and_clauses.append({"$or": [{"user_email": target_email}, {"email": target_email}]})
-
-        if and_clauses:
-            query_filter: Dict[str, Any] = {"$and": and_clauses} if len(and_clauses) > 1 else and_clauses[0]
-        else:
-            query_filter = {}
-
-        if settings.direct_mongo_sync_enabled:
-            try:
-                from shared.db.mongo_client import get_collection
-                col = get_collection("incoming_commands_history")
-                docs = list(col.find(query_filter, {"_id": 0}).sort("timestamp", -1).limit(limit))
-                if docs:
-                    return docs
-            except Exception as exc:
-                logger.debug(f"MongoDB get_recent_activities failed: {exc}")
-
         return self._load_local_history(organization_id=target_org, user_email=target_email)[:limit]
 
     def clear_activities(
@@ -143,7 +112,7 @@ class ActivityHistoryRepository:
         organization_id: Optional[str] = None,
         user_email: Optional[str] = None
     ) -> None:
-        """Clears local and MongoDB activity logs strictly scoped to user/org."""
+        """Clears local activity logs strictly scoped to user/org."""
         from shared.config import get_settings
         settings = get_settings()
 
@@ -162,25 +131,9 @@ class ActivityHistoryRepository:
             or ""
         ).strip().lower()
 
-        and_clauses = []
-        if target_org:
-            and_clauses.append({"$or": [{"organization_id": target_org}, {"organizationId": target_org}]})
-        if target_email:
-            and_clauses.append({"$or": [{"user_email": target_email}, {"email": target_email}]})
-
-        if not and_clauses:
-            logger.warning("clear_activities called without organization or user email; skipping cloud deletion.")
+        if not target_org and not target_email:
+            logger.warning("clear_activities called without organization or user email; skipping deletion.")
             return
-
-        delete_query = {"$and": and_clauses} if len(and_clauses) > 1 else and_clauses[0]
-
-        if settings.direct_mongo_sync_enabled:
-            try:
-                from shared.db.mongo_client import get_collection
-                col = get_collection("incoming_commands_history")
-                col.delete_many(delete_query)
-            except Exception as exc:
-                logger.debug(f"MongoDB clear_activities failed: {exc}")
 
         try:
             if not LOCAL_HISTORY_FILE.exists():

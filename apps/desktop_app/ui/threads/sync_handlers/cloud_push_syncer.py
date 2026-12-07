@@ -5,6 +5,7 @@ from typing import List, Dict, Any, Tuple, Optional
 from shared.logging_config import get_logger
 from shared.auth.cloud_auth_service import cloud_auth_service
 from shared.repositories.company_repository import upsert_company_config
+from shared.memory_trim import trim_process_memory
 from apps.desktop_app.ui.threads.sync_handlers.common import chunk_list
 
 logger = get_logger("app.threads.sync_handlers.cloud_push")
@@ -160,9 +161,8 @@ def push_cloud_sync(
     synced_vouchers = 0
 
     if extracted_ledgers:
-        ledger_chunks = list(chunk_list(extracted_ledgers, 100))
-        total_l = len(ledger_chunks)
-        for b_idx, chunk in enumerate(ledger_chunks, start=1):
+        total_l = (len(extracted_ledgers) + 99) // 100
+        for b_idx, chunk in enumerate(chunk_list(extracted_ledgers, 100), start=1):
             if worker._is_cancelled:
                 return False, "Sync cancelled by user"
             is_last = (b_idx == total_l and not extracted_stock_items and not extracted_vouchers)
@@ -185,9 +185,8 @@ def push_cloud_sync(
             time.sleep(0.08)
 
     if extracted_stock_items:
-        stock_chunks = list(chunk_list(extracted_stock_items, 100))
-        total_s = len(stock_chunks)
-        for b_idx, chunk in enumerate(stock_chunks, start=1):
+        total_s = (len(extracted_stock_items) + 99) // 100
+        for b_idx, chunk in enumerate(chunk_list(extracted_stock_items, 100), start=1):
             if worker._is_cancelled:
                 return False, "Sync cancelled by user"
             is_last = (b_idx == total_s and not extracted_vouchers)
@@ -249,9 +248,8 @@ def push_cloud_sync(
                     v["raw"]["voucherGroup"] = v_grp
 
         # 25 vouchers per chunk + 250ms backpressure pause to prevent cloud server memory exhaustion
-        voucher_chunks = list(chunk_list(extracted_vouchers, 25))
-        total_v = len(voucher_chunks)
-        for b_idx, chunk in enumerate(voucher_chunks, start=1):
+        total_v = (len(extracted_vouchers) + 24) // 25
+        for b_idx, chunk in enumerate(chunk_list(extracted_vouchers, 25), start=1):
             if worker._is_cancelled:
                 return False, "Sync cancelled by user"
             is_last = (b_idx == total_v)
@@ -272,6 +270,9 @@ def push_cloud_sync(
                 any_batch_failed = True
                 failed_batches.append(f"VOUCHER #{b_idx}: {err_desc}")
                 logger.warning(f"Voucher batch #{b_idx} sync notice for '{c_name}': {err_desc}")
+            chunk = None
+            if b_idx % 10 == 0:
+                trim_process_memory(empty_working_set=True)
             time.sleep(0.25)
 
     total_synced = synced_ledgers + synced_stock + synced_vouchers

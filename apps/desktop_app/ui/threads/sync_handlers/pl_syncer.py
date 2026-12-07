@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 from shared.logging_config import get_logger
 from apps.backend.adapters.tally.response_parser import parse_metadata_response
 from shared.cloud.helpers import format_tally_date
+from shared.memory_trim import trim_process_memory
 
 logger = get_logger("app.threads.sync_handlers.pl")
 
@@ -68,10 +69,15 @@ def sync_pl_accounts(
 
         ok, code, txt, err = tally_client.send_xml_request(host, port, xml, timeout=30.0)
         if not ok or code != 200:
+            txt = ""
             logger.warning(f"PL extraction collection request failed for '{company_name}': {err or f'HTTP {code}'}")
             return []
 
+        raw_len = len(txt) if txt else 0
         ledgers = parse_metadata_response(txt, "Ledger")
+        txt = ""
+        if raw_len >= 1_000_000 or len(ledgers) >= 200:
+            trim_process_memory(empty_working_set=True)
 
         # 2. Categorize ledgers across all P&L groups
         purchase_ledgers = []
@@ -205,6 +211,7 @@ def sync_pl_accounts(
             import xml.etree.ElementTree as ET
             try:
                 root = ET.fromstring(txt_r)
+                txt_r = ""
                 current_name = ""
                 for elem in root:
                     if elem.tag == "DSPACCNAME":

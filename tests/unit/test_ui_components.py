@@ -81,11 +81,14 @@ class TestUIComponentsUnit(unittest.TestCase):
     def test_09_dynamic_company_card_stats(self):
         from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen
         screen = ConnectedDashboardScreen()
-        stats = {"ledgers": 500, "vouchers": 12000, "items": 350}
-        card = screen.create_company_card("Test Corp", "C:\\Data", True, "TALLY", stats=stats)
-        self.assertEqual(card.chip_ledgers.text(), "500 Ledgers")
-        self.assertEqual(card.chip_vouchers.text(), "12,000 Vouchers")
-        self.assertEqual(card.chip_items.text(), "350 Items")
+        try:
+            stats = {"ledgers": 500, "vouchers": 12000, "items": 350}
+            card = screen.create_company_card("Test Corp", "C:\\Data", True, "TALLY", stats=stats)
+            self.assertEqual(card.chip_ledgers.text(), "500 Ledgers")
+            self.assertEqual(card.chip_vouchers.text(), "12,000 Vouchers")
+            self.assertEqual(card.chip_items.text(), "350 Items")
+        finally:
+            screen.cleanup()
 
     @patch("httpx.post")
     def test_10_fetch_tally_company_statistics(self, mock_post):

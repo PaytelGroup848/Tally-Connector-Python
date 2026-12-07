@@ -8,6 +8,7 @@ from apps.backend.adapters.tally.xml_builders.common import (
     format_tally_date,
     is_bank_ledger_name,
     is_cash_ledger_name,
+    is_tax_ledger_name,
     normalize_tally_state,
 )
 from shared.logging_config import get_logger
@@ -334,35 +335,6 @@ def _extract_company_name(voucher_data: dict[str, Any]) -> str:
         if cleaned:
             return cleaned
 
-    comp_id = voucher_data.get("companyId") or voucher_data.get("company_id") or voucher_data.get("company_guid")
-    from shared.config import get_settings
-    if comp_id and get_settings().direct_mongo_sync_enabled:
-        try:
-            from bson import ObjectId
-
-            from shared.db.mongo_client import get_mongo_db
-            db = get_mongo_db()
-            c_doc = None
-            name_filter = {
-                "$or": [
-                    {"company_name": {"$exists": True, "$nin": [None, "", "None"]}},
-                    {"name": {"$exists": True, "$nin": [None, "", "None"]}},
-                    {"tallyCompanyName": {"$exists": True, "$nin": [None, "", "None"]}}
-                ]
-            }
-            if ObjectId.is_valid(str(comp_id)):
-                c_doc = db.companies.find_one({"_id": ObjectId(str(comp_id)), **name_filter})
-                if not c_doc:
-                    c_doc = db.companies.find_one({"_id": ObjectId(str(comp_id))})
-            if not c_doc or not (c_doc.get("company_name") or c_doc.get("name") or c_doc.get("tallyCompanyName")):
-                c_doc = db.companies.find_one({"cloud_company_id": str(comp_id), **name_filter})
-            if not c_doc or not (c_doc.get("company_name") or c_doc.get("name") or c_doc.get("tallyCompanyName")):
-                c_doc = db.companies.find_one({"id": str(comp_id), **name_filter})
-            if c_doc:
-                return _clean_str(c_doc.get("company_name") or c_doc.get("name") or c_doc.get("tallyCompanyName"))
-        except Exception as exc:
-            logger.debug(f"Company ID lookup failed in _extract_company_name: {exc}")
-
     return ""
 
 GST_STATE_CODES: dict[str, str] = {
@@ -381,106 +353,24 @@ GST_STATE_CODES: dict[str, str] = {
 _PARTY_MASTER_GSTIN_CACHE: dict[tuple[str, str], tuple[str | None, str | None, str | None]] = {}
 
 def _lookup_party_master_gstin(company_name: str, party_name: str) -> tuple[str | None, str | None, str | None]:
-    """
-    Looks up the GSTIN, State, and Address for a Party from MongoDB customers, suppliers, or ledgers.
-    """
+    """Returns cached or empty party GSTIN/state/address without local DB dependencies."""
     if not party_name:
         return None, None, None
     key = (company_name or "", party_name.strip().lower())
     if key in _PARTY_MASTER_GSTIN_CACHE:
         return _PARTY_MASTER_GSTIN_CACHE[key]
-    from shared.config import get_settings
-    if not get_settings().direct_mongo_sync_enabled:
-        _PARTY_MASTER_GSTIN_CACHE[key] = (None, None, None)
-        return None, None, None
-    try:
-        from shared.db.mongo_client import get_mongo_db
-        db = get_mongo_db()
-        clean_name = party_name.strip()
-        import re
-        p_rgx = re.compile(f"^{re.escape(clean_name)}$", re.IGNORECASE)
-
-        for col_name in ("customers", "suppliers", "ledgers"):
-            col = db[col_name]
-            doc = None
-            if company_name:
-                comp_rgx = re.compile(f"^{re.escape(company_name.strip())}$", re.IGNORECASE)
-                doc = col.find_one({"company_name": comp_rgx, "name": p_rgx})
-                if not doc:
-                    doc = col.find_one({"company_name": comp_rgx, "name": clean_name})
-            if not doc:
-                doc = col.find_one({"name": p_rgx}) or col.find_one({"name": clean_name})
-            if doc:
-                g = _clean_str(doc.get("gstin") or doc.get("gstNumber") or doc.get("party_gstin") or (doc.get("raw") or {}).get("gstin"))
-                s = _clean_str(doc.get("state") or doc.get("party_state") or (doc.get("raw") or {}).get("state"))
-                a = _clean_str(doc.get("address") or (doc.get("raw") or {}).get("address"))
-                if g or s or a:
-                    res = (g or None, s or None, a or None)
-                    _PARTY_MASTER_GSTIN_CACHE[key] = res
-                    return res
-    except Exception as exc:
-        logger.debug(f"Party master lookup notice: {exc}")
     _PARTY_MASTER_GSTIN_CACHE[key] = (None, None, None)
     return None, None, None
 
 _COMPANY_MASTER_GST_CACHE: dict[str, tuple[str | None, str | None]] = {}
 
 def _lookup_company_gstin_and_state(company_name: str) -> tuple[str | None, str | None]:
-    """
-    Looks up the registered State and GSTIN for the Company from MongoDB / GSP credentials / cache.
-    """
+    """Returns cached or empty company GSTIN/state without local DB dependencies."""
     if not company_name:
         return None, None
     key = company_name.strip().lower()
     if key in _COMPANY_MASTER_GST_CACHE:
         return _COMPANY_MASTER_GST_CACHE[key]
-
-    from shared.config import get_settings
-    if not get_settings().direct_mongo_sync_enabled:
-        _COMPANY_MASTER_GST_CACHE[key] = (None, None)
-        return None, None
-
-    try:
-        from shared.db.mongo_client import get_mongo_db
-        db = get_mongo_db()
-        clean_name = company_name.strip()
-        comp_rgx = re.compile(f"^{re.escape(clean_name)}$", re.IGNORECASE)
-
-        # 1. Check companies collection
-        col = db["companies"]
-        doc = col.find_one({"$or": [{"name": comp_rgx}, {"company_name": comp_rgx}, {"name": clean_name}, {"company_name": clean_name}]})
-        if doc:
-            g = _clean_str(doc.get("gstin") or (doc.get("raw") or {}).get("gstin"))
-            s = _clean_str(doc.get("state") or (doc.get("raw") or {}).get("state") or doc.get("stateName"))
-            if g or s:
-                res = (g or None, s or None)
-                _COMPANY_MASTER_GST_CACHE[key] = res
-                return res
-
-        # 2. Check organizationgspcredentials
-        gsp_col = db["organizationgspcredentials"]
-        gsp_doc = gsp_col.find_one()
-        if gsp_doc:
-            g = _clean_str(gsp_doc.get("gstin"))
-            s = _clean_str(gsp_doc.get("state"))
-            if g or s:
-                res = (g or None, s or None)
-                _COMPANY_MASTER_GST_CACHE[key] = res
-                return res
-
-        # 3. Check organizations
-        org_col = db["organizations"]
-        org_doc = org_col.find_one()
-        if org_doc:
-            g = _clean_str(org_doc.get("gstin"))
-            s = _clean_str(org_doc.get("state"))
-            if g or s:
-                res = (g or None, s or None)
-                _COMPANY_MASTER_GST_CACHE[key] = res
-                return res
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(f"Company master lookup notice: {exc}")
-
     _COMPANY_MASTER_GST_CACHE[key] = (None, None)
     return None, None
 
@@ -699,126 +589,149 @@ def _is_inter_state_transaction(voucher_data: dict[str, Any]) -> bool:
     p_lower = party_name.lower()
     return any(k in p_lower for k in ("interstate", "inter-state", "outstation", "ogs", "central sales"))
 
+
+def _extract_voucher_ledgers_and_taxes(
+    voucher_data: dict[str, Any], base_val: float
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Extracts explicit GST tax entries and additional 'other' ledger adjustments
+    from both legacy (`taxes` list, `additional_ledgers`) and web UI (`ledgers`,
+    `otherLedgers`, `gstLedgers`) payload structures, preserving `add`/`less` effects.
+    """
+    explicit_gst_entries: list[dict[str, Any]] = []
+    other_ledger_entries: list[dict[str, Any]] = []
+
+    candidate_sources: list[tuple[str, Any]] = []
+    raw_taxes = voucher_data.get("taxes")
+    if isinstance(raw_taxes, list):
+        candidate_sources.append(("taxes", raw_taxes))
+
+    for src_name, keys in (
+        ("additional_ledgers", ("additional_ledgers", "additionalLedgers")),
+        ("ledgers", ("ledgers",)),
+        ("other_ledgers", ("other_ledgers", "otherLedgers")),
+        ("gst_ledgers", ("gst_ledgers", "gstLedgers")),
+        ("extra_ledgers", ("extra_ledgers", "extraLedgers")),
+    ):
+        for k in keys:
+            val = voucher_data.get(k)
+            if isinstance(val, list) and val:
+                candidate_sources.append((src_name, val))
+                break
+
+    for src_name, rows in candidate_sources:
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            el_name = _clean_str(
+                row.get("ledgerName")
+                or row.get("ledger_name")
+                or row.get("name")
+                or row.get("tax_name")
+                or row.get("ledger")
+            )
+            if not el_name:
+                continue
+
+            raw_amt = row.get("calculatedAmount")
+            if raw_amt is None:
+                raw_amt = row.get("calculated_amount")
+            if raw_amt is None:
+                raw_amt = row.get("amount")
+            if raw_amt is None:
+                raw_amt = row.get("tax_amount")
+            if raw_amt is None and row.get("value") is not None:
+                calc_type = str(row.get("calculationType") or row.get("calculation_type") or "").strip().lower()
+                val_num = _parse_float(row.get("value"), 0.0)
+                if "perc" in calc_type and base_val > 0:
+                    raw_amt = round(base_val * val_num / 100.0, 2)
+                else:
+                    raw_amt = val_num
+
+            amt_val = _parse_float(raw_amt, 0.0)
+            if amt_val == 0.0:
+                continue
+
+            effect_raw = str(row.get("effect") or row.get("adjustmentEffect") or row.get("type") or "").strip().lower()
+            is_less = effect_raw in ("less", "subtract", "sub", "minus", "deduct", "deduction") or (
+                not effect_raw and amt_val < 0
+            )
+            signed_amt = -abs(amt_val) if is_less else abs(amt_val)
+            effect = "less" if is_less else "add"
+
+            cat_raw = str(row.get("category") or "").strip().lower()
+            if cat_raw in ("other", "other_ledger", "other_led", "expense", "income", "charge", "discount", "round_off", "roundoff"):
+                is_gst = False
+            elif cat_raw in ("gst", "tax", "duties", "duties_and_taxes", "gst_tax"):
+                is_gst = True
+            else:
+                low_n = el_name.lower()
+                is_generic = low_n in ("gst", "tax", "output gst", "input gst") or bool(re.match(r"^gst\s*\d+", low_n))
+                is_gst = src_name in ("taxes", "gst_ledgers") or is_tax_ledger_name(el_name) or is_generic
+
+            entry_obj = {
+                "name": el_name,
+                "amount": signed_amt,
+                "effect": effect,
+                "category": "gst" if is_gst else "other",
+            }
+            if is_gst:
+                explicit_gst_entries.append(entry_obj)
+            else:
+                other_ledger_entries.append(entry_obj)
+
+    return explicit_gst_entries, other_ledger_entries
+
+
+def _append_adjustment_ledger_entries(
+    ledger_entries_xml: list[str],
+    entries: list[dict[str, Any]],
+    *,
+    is_purchase_or_cn: bool,
+    tag_name: str,
+) -> None:
+    """Appends GST tax and other ledger XML entries with exact Tally Dr/Cr signs."""
+    for entry in entries:
+        l_name = escape_xml(_clean_str(entry.get("name")))
+        if not l_name:
+            continue
+        signed_val = float(entry.get("amount") or 0.0)
+        if signed_val == 0.0:
+            continue
+        # Sales/DN: +add => Credit (+val, No); -less => Debit (-val, Yes)
+        # Purchase/CN: +add => Debit (-val, Yes); -less => Credit (+val, No)
+        xml_amt = -signed_val if is_purchase_or_cn else signed_val
+        deemed_pos = "Yes" if xml_amt < 0 else "No"
+        ledger_entries_xml.append(
+            f""" <{tag_name}>
+                    <LEDGERNAME>{l_name}</LEDGERNAME>
+                    <ISDEEMEDPOSITIVE>{deemed_pos}</ISDEEMEDPOSITIVE>
+                    <AMOUNT>{xml_amt:.2f}</AMOUNT>
+                </{tag_name}>"""
+        )
+
+
 _ITEM_MASTER_UNIT_CACHE: dict[tuple[str, str], str | None] = {}
 
 def _lookup_item_master_unit(company_name: str, item_name: str) -> str | None:
-    """
-    Looks up the registered Base Unit of Measure (UOM) for the Stock Item from MongoDB.
-    Ensures that Tally receives the exact unit expected by its master database,
-    preventing Tally from blanking out Quantity and Rate fields on unit mismatch.
-    """
+    """Returns cached or empty item unit without local DB dependencies."""
     if not item_name:
         return None
     key = (company_name or "", item_name.strip().lower())
     if key in _ITEM_MASTER_UNIT_CACHE:
         return _ITEM_MASTER_UNIT_CACHE[key]
-
-    from shared.config import get_settings
-    if not get_settings().direct_mongo_sync_enabled:
-        _ITEM_MASTER_UNIT_CACHE[key] = None
-        return None
-
-    try:
-        from shared.db.mongo_client import get_mongo_db
-        db = get_mongo_db()
-        clean_name = item_name.strip()
-        import re
-        name_rgx = re.compile(f"^{re.escape(clean_name)}$", re.IGNORECASE)
-
-        for col_name in ("stock_items", "stocks", "items", "stockbalances"):
-            col = db[col_name]
-            # Try with company first
-            if company_name:
-                comp_rgx = re.compile(f"^{re.escape(company_name.strip())}$", re.IGNORECASE)
-                doc = col.find_one({"company_name": comp_rgx, "$or": [{"itemName": name_rgx}, {"name": name_rgx}]})
-                if not doc:
-                    doc = col.find_one({"company_name": comp_rgx, "$or": [{"itemName": clean_name}, {"name": clean_name}]})
-                if doc:
-                    u = _clean_str(doc.get("unit") or doc.get("baseUnits") or doc.get("base_units") or doc.get("uom") or doc.get("units") or (doc.get("unit_details") or {}).get("symbol") or (doc.get("unit_details") or {}).get("name"))
-                    if u and not u.isdigit():
-                        _ITEM_MASTER_UNIT_CACHE[key] = u
-                        return u
-
-            # Try without company
-            doc = col.find_one({"$or": [{"itemName": name_rgx}, {"name": name_rgx}]})
-            if not doc:
-                doc = col.find_one({"$or": [{"itemName": clean_name}, {"name": clean_name}]})
-            if doc:
-                u = _clean_str(doc.get("unit") or doc.get("baseUnits") or doc.get("base_units") or doc.get("uom") or doc.get("units") or (doc.get("unit_details") or {}).get("symbol") or (doc.get("unit_details") or {}).get("name"))
-                if u and not u.isdigit():
-                    _ITEM_MASTER_UNIT_CACHE[key] = u
-                    return u
-    except Exception as exc:
-        logger.debug(f"Master unit lookup error for '{item_name}': {exc}")
-
     _ITEM_MASTER_UNIT_CACHE[key] = None
     return None
 
 _ITEM_MASTER_HSN_CACHE: dict[tuple[str, str], str | None] = {}
 
 def _lookup_item_master_hsn(company_name: str, item_name: str) -> str | None:
-    """
-    Looks up the registered HSN/SAC Code for the Stock Item from MongoDB collections.
-    Falls back to parent Stock Group's HSN if not on the item directly.
-    """
+    """Returns cached or empty item HSN without local DB dependencies."""
     if not item_name:
         return None
     key = (company_name or "", item_name.strip().lower())
     if key in _ITEM_MASTER_HSN_CACHE:
         return _ITEM_MASTER_HSN_CACHE[key]
-
-    from shared.config import get_settings
-    if not get_settings().direct_mongo_sync_enabled:
-        _ITEM_MASTER_HSN_CACHE[key] = None
-        return None
-
-    try:
-        from shared.db.mongo_client import get_mongo_db
-        db = get_mongo_db()
-        clean_name = item_name.strip()
-        import re
-        name_rgx = re.compile(f"^{re.escape(clean_name)}$", re.IGNORECASE)
-
-        for col_name in ("stock_items", "stocks", "items", "stockbalances"):
-            col = db[col_name]
-            if company_name:
-                comp_rgx = re.compile(f"^{re.escape(company_name.strip())}$", re.IGNORECASE)
-                doc = col.find_one({"company_name": comp_rgx, "$or": [{"itemName": name_rgx}, {"name": name_rgx}]})
-                if not doc:
-                    doc = col.find_one({"company_name": comp_rgx, "$or": [{"itemName": clean_name}, {"name": clean_name}]})
-                if doc:
-                    h = _clean_str(doc.get("hsnCode") or doc.get("hsn_code") or doc.get("hsn"))
-                    if h:
-                        _ITEM_MASTER_HSN_CACHE[key] = h
-                        return h
-                    parent_grp = _clean_str(doc.get("parent") or doc.get("group"))
-                    if parent_grp:
-                        grp_doc = db.stock_groups.find_one({"name": re.compile(f"^{re.escape(parent_grp)}$", re.IGNORECASE)})
-                        if grp_doc:
-                            gh = _clean_str(grp_doc.get("hsnCode") or grp_doc.get("hsn_code") or grp_doc.get("hsn"))
-                            if gh:
-                                _ITEM_MASTER_HSN_CACHE[key] = gh
-                                return gh
-
-            doc = col.find_one({"$or": [{"itemName": name_rgx}, {"name": name_rgx}]})
-            if not doc:
-                doc = col.find_one({"$or": [{"itemName": clean_name}, {"name": clean_name}]})
-            if doc:
-                h = _clean_str(doc.get("hsnCode") or doc.get("hsn_code") or doc.get("hsn"))
-                if h:
-                    _ITEM_MASTER_HSN_CACHE[key] = h
-                    return h
-                parent_grp = _clean_str(doc.get("parent") or doc.get("group"))
-                if parent_grp:
-                    grp_doc = db.stock_groups.find_one({"name": re.compile(f"^{re.escape(parent_grp)}$", re.IGNORECASE)})
-                    if grp_doc:
-                        gh = _clean_str(grp_doc.get("hsnCode") or grp_doc.get("hsn_code") or grp_doc.get("hsn"))
-                        if gh:
-                            _ITEM_MASTER_HSN_CACHE[key] = gh
-                            return gh
-    except Exception as exc:
-        logger.debug(f"Master HSN lookup error for '{item_name}': {exc}")
-
     _ITEM_MASTER_HSN_CACHE[key] = None
     return None
 
@@ -1571,8 +1484,6 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
 
     has_valid_items = len(inventory_entries_xml) > 0
 
-    tax_entries = []
-    explicit_taxes = voucher_data.get("taxes") or voucher_data.get("additional_ledgers")
     gst_rate = _parse_float(voucher_data.get("gst_rate") or voucher_data.get("tax_rate") or voucher_data.get("gstRate") or voucher_data.get("taxRate"), 0.0)
     if gst_rate <= 0:
         for it in items:
@@ -1585,20 +1496,20 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
     is_inter_state = _is_inter_state_transaction(voucher_data)
     voucher_data["_is_inter_state"] = is_inter_state
 
-    if explicit_taxes and isinstance(explicit_taxes, list):
-        for extra in explicit_taxes:
-            el_name = escape_xml(_clean_str(extra.get("ledger_name") or extra.get("name") or extra.get("tax_name")))
-            el_amt = _parse_float(extra.get("amount") or extra.get("tax_amount"), 0.0)
-            if el_name and el_amt != 0.0:
-                tax_entries.append({"name": el_name, "amount": el_amt})
+    explicit_gst_entries, other_ledger_entries = _extract_voucher_ledgers_and_taxes(voucher_data, base_val)
+    tax_entries: list[dict[str, Any]] = list(explicit_gst_entries)
 
-    # If no explicit taxes were passed, auto-generate tax entries based on gst_rate and inter_state detection
+    raw_numeric_taxes = voucher_data.get("taxes")
+    raw_grand_total_check = _parse_float(voucher_data.get("grandTotal") or voucher_data.get("grand_total"), 0.0)
+    other_sum_preview = round(sum(o["amount"] for o in other_ledger_entries), 2)
+
+    # If no explicit GST entries were passed, auto-generate tax entries based on gst_rate and inter_state detection
     if not tax_entries and gst_rate > 0 and base_val > 0:
         total_tax = round(base_val * (gst_rate / 100.0), 2)
         if is_inter_state:
             sum_igst = sum(_parse_float(it.get("igstAmount") or it.get("igst_amount"), 0.0) for it in items if isinstance(it, dict))
             igst_amt = round(sum_igst, 2) if sum_igst > 0 else total_tax
-            tax_entries.append({"name": f"IGST {gst_rate:g}%" if f"{gst_rate:g}" not in "0" else "IGST", "amount": igst_amt})
+            tax_entries.append({"name": f"IGST {gst_rate:g}%" if f"{gst_rate:g}" not in "0" else "IGST", "amount": igst_amt, "effect": "add", "category": "gst"})
         else:
             half_rate = gst_rate / 2.0
             sum_cgst = sum(_parse_float(it.get("cgstAmount") or it.get("cgst_amount"), 0.0) for it in items if isinstance(it, dict))
@@ -1609,10 +1520,26 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
             else:
                 half_tax = round(total_tax / 2.0, 2)
                 sgst_tax = round(total_tax - half_tax, 2)
-            tax_entries.append({"name": f"CGST {half_rate:g}%" if f"{half_rate:g}" not in "0" else "CGST", "amount": half_tax})
-            tax_entries.append({"name": f"SGST {half_rate:g}%" if f"{half_rate:g}" not in "0" else "SGST", "amount": sgst_tax})
+            tax_entries.append({"name": f"CGST {half_rate:g}%" if f"{half_rate:g}" not in "0" else "CGST", "amount": half_tax, "effect": "add", "category": "gst"})
+            tax_entries.append({"name": f"SGST {half_rate:g}%" if f"{half_rate:g}" not in "0" else "SGST", "amount": sgst_tax, "effect": "add", "category": "gst"})
+    elif (
+        not tax_entries
+        and isinstance(raw_numeric_taxes, (int, float))
+        and float(raw_numeric_taxes) > 0
+        and raw_grand_total_check > 0
+        and base_val > 0
+        and abs(raw_grand_total_check - (base_val + float(raw_numeric_taxes) + other_sum_preview)) <= 1.00
+    ):
+        num_tax = round(float(raw_numeric_taxes), 2)
+        if is_inter_state:
+            tax_entries.append({"name": "IGST", "amount": num_tax, "effect": "add", "category": "gst"})
+        else:
+            half_tax = round(num_tax / 2.0, 2)
+            sgst_tax = round(num_tax - half_tax, 2)
+            tax_entries.append({"name": "CGST", "amount": half_tax, "effect": "add", "category": "gst"})
+            tax_entries.append({"name": "SGST", "amount": sgst_tax, "effect": "add", "category": "gst"})
     elif tax_entries:
-        # Check if explicit_taxes contained generic "GST" or mismatched heads
+        # Check if explicit GST entries contained generic "GST" or mismatched heads
         has_generic = any(t["name"].lower() in ("gst", "tax", "output gst", "input gst") or bool(re.match(r"^gst\s*\d+", t["name"].lower())) for t in tax_entries)
         if has_generic:
             norm_taxes = []
@@ -1620,25 +1547,47 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 t_low = t["name"].lower()
                 if t_low in ("gst", "tax", "output gst", "input gst") or bool(re.match(r"^gst\s*\d+", t_low)):
                     t_amt = t["amount"]
+                    sign_mul = -1.0 if t_amt < 0 else 1.0
+                    abs_t_amt = abs(t_amt)
                     rate_str = f" {gst_rate:g}%" if gst_rate > 0 else ""
                     if is_inter_state:
-                        norm_taxes.append({"name": f"IGST{rate_str}" if rate_str else "IGST", "amount": t_amt})
+                        norm_taxes.append({"name": f"IGST{rate_str}" if rate_str else "IGST", "amount": t_amt, "effect": t.get("effect", "add"), "category": "gst"})
                     else:
-                        h_amt = round(t_amt / 2.0, 2)
+                        h_amt = round(abs_t_amt / 2.0, 2) * sign_mul
+                        s_amt = round(abs_t_amt - abs(h_amt), 2) * sign_mul
                         h_rate = f" {gst_rate/2.0:g}%" if gst_rate > 0 else ""
-                        norm_taxes.append({"name": f"CGST{h_rate}" if h_rate else "CGST", "amount": h_amt})
-                        norm_taxes.append({"name": f"SGST{h_rate}" if h_rate else "SGST", "amount": round(t_amt - h_amt, 2)})
+                        norm_taxes.append({"name": f"CGST{h_rate}" if h_rate else "CGST", "amount": h_amt, "effect": t.get("effect", "add"), "category": "gst"})
+                        norm_taxes.append({"name": f"SGST{h_rate}" if h_rate else "SGST", "amount": s_amt, "effect": t.get("effect", "add"), "category": "gst"})
                 else:
                     norm_taxes.append(t)
             tax_entries = norm_taxes
 
     voucher_data["_calculated_tax_entries"] = tax_entries
-    tax_total = sum(t["amount"] for t in tax_entries)
+    voucher_data["_calculated_other_ledgers"] = other_ledger_entries
+    all_adjustment_entries = tax_entries + other_ledger_entries
+    tax_total = round(sum(t["amount"] for t in tax_entries), 2)
+    other_total = round(sum(o["amount"] for o in other_ledger_entries), 2)
+    adjustments_total = round(tax_total + other_total, 2)
+
+    raw_grand_total = _parse_float(voucher_data.get("grandTotal") or voucher_data.get("grand_total"), 0.0)
+    raw_sub_total = _parse_float(voucher_data.get("subTotal") or voucher_data.get("sub_total"), 0.0)
+    base_invoice_amt = total_amount
 
     if has_valid_items and (total_amount <= 0.0 or calculated_items_total > 0):
-        total_amount = round(calculated_items_total + tax_total, 2)
-    elif tax_total > 0 and total_amount > 0 and not has_valid_items:
-        total_amount = round(total_amount + tax_total, 2)
+        computed_total = round(calculated_items_total + adjustments_total, 2)
+        if raw_grand_total > 0 and 0 < abs(raw_grand_total - computed_total) <= 1.00:
+            total_amount = round(raw_grand_total, 2)
+        else:
+            total_amount = computed_total
+    elif adjustments_total != 0.0 and total_amount > 0 and not has_valid_items:
+        if raw_sub_total > 0:
+            base_invoice_amt = round(raw_sub_total, 2)
+            total_amount = round(base_invoice_amt + adjustments_total, 2)
+        elif raw_grand_total > 0:
+            base_invoice_amt = round(total_amount - adjustments_total, 2)
+        else:
+            base_invoice_amt = total_amount
+            total_amount = round(total_amount + adjustments_total, 2)
 
     voucher_data["amount"] = total_amount
     if company_name:
@@ -1726,10 +1675,13 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                     <AMOUNT>{abs(total_amount):.2f}</AMOUNT>
                 </ALLLEDGERENTRIES.LIST>""")
     if not ledger_entries_xml and has_valid_items:
-        is_purchase_or_cn = "purchase" in voucher_type.lower() or "credit note" in voucher_type.lower() or "sales return" in voucher_type.lower()
+        v_low_entries = voucher_type.lower()
+        is_debit_or_pr = "debit note" in v_low_entries or "purchase return" in v_low_entries
+        is_purchase_or_cn = (not is_debit_or_pr) and (
+            "purchase" in v_low_entries or "credit note" in v_low_entries or "sales return" in v_low_entries
+        )
         party_deemed_pos = "No" if is_purchase_or_cn else "Yes"
         party_amt = abs(total_amount) if is_purchase_or_cn else -abs(total_amount)
-        tax_deemed_pos = "Yes" if is_purchase_or_cn else "No"
         party_gstin_tag = f"\n                    <PARTYGSTIN>{party_gstin}</PARTYGSTIN>" if party_gstin else ""
 
         ledger_entries_xml.append(f""" <LEDGERENTRIES.LIST>
@@ -1738,15 +1690,14 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                     <ISPARTYLEDGER>Yes</ISPARTYLEDGER>{party_gstin_tag}
                     <AMOUNT>{party_amt:.2f}</AMOUNT>
                 </LEDGERENTRIES.LIST>""")
-        for tax in tax_entries:
-            t_amt = -abs(tax['amount']) if is_purchase_or_cn else abs(tax['amount'])
-            ledger_entries_xml.append(f""" <LEDGERENTRIES.LIST>
-                    <LEDGERNAME>{escape_xml(tax['name'])}</LEDGERNAME>
-                    <ISDEEMEDPOSITIVE>{tax_deemed_pos}</ISDEEMEDPOSITIVE>
-                    <AMOUNT>{t_amt:.2f}</AMOUNT>
-                </LEDGERENTRIES.LIST>""")
+        _append_adjustment_ledger_entries(
+            ledger_entries_xml,
+            all_adjustment_entries,
+            is_purchase_or_cn=is_purchase_or_cn,
+            tag_name="LEDGERENTRIES.LIST",
+        )
     elif not ledger_entries_xml:
-        party_gstin_tag = f"\n PARTYGSTIN>{party_gstin}</PARTYGSTIN>" if party_gstin else ""
+        party_gstin_tag = f"\n                    <PARTYGSTIN>{party_gstin}</PARTYGSTIN>" if party_gstin else ""
         if "sale" in voucher_type.lower():
             ledger_entries_xml.append(f"""<ALLLEDGERENTRIES.LIST>
                     <LEDGERNAME>{party_ledger}</LEDGERNAME>
@@ -1756,8 +1707,14 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
             ledger_entries_xml.append(f""" <ALLLEDGERENTRIES.LIST>
                     <LEDGERNAME>{sales_ledger}</LEDGERNAME>
                     <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
-                    <AMOUNT>{abs(total_amount):.2f}</AMOUNT>
+                    <AMOUNT>{abs(base_invoice_amt):.2f}</AMOUNT>
                 </ALLLEDGERENTRIES.LIST>""")
+            _append_adjustment_ledger_entries(
+                ledger_entries_xml,
+                all_adjustment_entries,
+                is_purchase_or_cn=False,
+                tag_name="ALLLEDGERENTRIES.LIST",
+            )
         elif "receipt" in voucher_type.lower():
             bank_ledger = escape_xml(_extract_bank_ledger(voucher_data))
             if party_ledger.lower() == bank_ledger.lower():
@@ -1867,8 +1824,14 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 ledger_entries_xml.append(f"""<ALLLEDGERENTRIES.LIST>
                     <LEDGERNAME>{credit_note_ledger}</LEDGERNAME>
                     <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
-                    <AMOUNT>-{abs(total_amount):.2f}</AMOUNT>
+                    <AMOUNT>-{abs(base_invoice_amt):.2f}</AMOUNT>
                 </ALLLEDGERENTRIES.LIST>""")
+                _append_adjustment_ledger_entries(
+                    ledger_entries_xml,
+                    all_adjustment_entries,
+                    is_purchase_or_cn=True,
+                    tag_name="ALLLEDGERENTRIES.LIST",
+                )
         elif "debit note" in voucher_type.lower() or "purchase return" in voucher_type.lower():
             debit_note_ledger = escape_xml(_clean_str(voucher_data.get("debit_note_ledger") or voucher_data.get("purchase_return_ledger") or voucher_data.get("debitNoteLedger") or voucher_data.get("purchaseReturnLedger")) or "Purchase Return")
             ledger_entries_xml.append(f""" <ALLLEDGERENTRIES.LIST>
@@ -1880,8 +1843,14 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 ledger_entries_xml.append(f"""<ALLLEDGERENTRIES.LIST>
                     <LEDGERNAME>{debit_note_ledger}</LEDGERNAME>
                     <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
-                    <AMOUNT>{abs(total_amount):.2f}</AMOUNT>
+                    <AMOUNT>{abs(base_invoice_amt):.2f}</AMOUNT>
                 </ALLLEDGERENTRIES.LIST>""")
+                _append_adjustment_ledger_entries(
+                    ledger_entries_xml,
+                    all_adjustment_entries,
+                    is_purchase_or_cn=False,
+                    tag_name="ALLLEDGERENTRIES.LIST",
+                )
         elif "purchase" in voucher_type.lower():
             purchase_ledger = escape_xml(
                 _clean_str(
@@ -1906,8 +1875,14 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 ledger_entries_xml.append(f""" <ALLLEDGERENTRIES.LIST>
                     <LEDGERNAME>{purchase_ledger}</LEDGERNAME>
                     <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
-                    <AMOUNT>-{abs(total_amount):.2f}</AMOUNT>
+                    <AMOUNT>-{abs(base_invoice_amt):.2f}</AMOUNT>
                 </ALLLEDGERENTRIES.LIST>""")
+                _append_adjustment_ledger_entries(
+                    ledger_entries_xml,
+                    all_adjustment_entries,
+                    is_purchase_or_cn=True,
+                    tag_name="ALLLEDGERENTRIES.LIST",
+                )
         elif "contra" in voucher_type.lower():
             raw_contra_items = (
                 voucher_data.get("particulars")

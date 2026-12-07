@@ -47,7 +47,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(masked["app_name"], "CtrlBooks")
 
     def test_required_validation(self):
-        settings = Settings(app_name="", db_path="data/test.db")
+        settings = Settings(app_name="")
         with self.assertRaises(ValueError):
             settings.validate_required()
 

@@ -192,3 +192,36 @@ def test_05_sync_batch_fails_after_3_timeout_attempts(monkeypatch):
     assert attempts == 3
     assert sleeps == [1.5, 3.0]
     assert "timed out" in msg
+
+
+def test_06_unsupported_master_and_unknown_entities_never_map_to_voucher():
+    from apps.desktop_app.ui.threads.sync_handlers.master_syncer import (
+        sync_groups,
+        sync_godowns,
+        sync_units,
+        sync_stock_groups,
+        sync_voucher_types,
+    )
+
+    mock_http = MagicMock()
+    sc = _make_sync_client(mock_http)
+
+    for bad_entity in ("GROUP", "GODOWN", "UNIT", "STOCK_GROUP", "VOUCHER_TYPE", "UNKNOWN_XYZ"):
+        ok, msg, data = sc.sync_batch(
+            "sync-6",
+            "Jhargram Agro Industries",
+            bad_entity,
+            [{"name": "Sample"}],
+            batch_number=1,
+            company_id="507f1f77bcf86cd799439011",
+        )
+        assert ok is False
+        assert "Unsupported cloud entity type" in msg
+        assert data == {}
+
+    mock_http.post.assert_not_called()
+
+    mock_worker = MagicMock()
+    for fn in (sync_groups, sync_godowns, sync_units, sync_stock_groups, sync_voucher_types):
+        assert fn(mock_worker, "Test Co", 9000, "2026-12-05T00:00:00Z") is None
+    mock_worker.tally_client.send_xml_request.assert_not_called()

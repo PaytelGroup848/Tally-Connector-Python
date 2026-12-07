@@ -1,16 +1,3 @@
-"""
-CtrlBooks - Windows Credential Manager Storage
---------------------------------------------------------------
-Provides hardware-backed, DPAPI-encrypted credential and session storage
-via native Windows Credential Manager API (advapi32.dll).
-
-Features:
-- Stores session tokens and user data securely inside Windows Credential Manager.
-- Enforces 15-day session Time-To-Live (TTL).
-- Automatically clears expired credentials.
-- Works natively with zero external Python dependencies using ctypes.
-"""
-
 import sys
 import os
 import time

@@ -386,21 +386,6 @@ class ConnectionSettingsScreen(QWidget):
         except Exception:
             pass
 
-        # 5. Optional gateway notification
-        try:
-            import httpx
-            from shared.config import get_settings
-            gateway = get_settings().gateway_url.rstrip("/")
-            payload = {
-                "host": host,
-                "port": port,
-                "auto_connect": auto_conn,
-                "sync_interval_minutes": interval,
-            }
-            httpx.post(f"{gateway}/api/system/settings/connection", json=payload, timeout=1.0)
-        except Exception:
-            pass
-
     def check_for_updates(self):
         self.btn_check_updates.setEnabled(False)
         self.lbl_update_status.setText("Checking Cloud API for updates...")

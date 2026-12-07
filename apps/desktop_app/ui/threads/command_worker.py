@@ -718,28 +718,6 @@ class RemoteCommandWorker(QThread):
             if not ok_res:
                 logger.error(f"Failed to report command #{cmd_id} ({status_str}) result to Cloud: {res_msg}")
 
-            from shared.config import get_settings
-            if get_settings().direct_mongo_sync_enabled:
-                try:
-                    from bson import ObjectId
-                    from shared.db.mongo_client import get_collection
-                    cmd_col = get_collection("commands")
-                    if ObjectId.is_valid(cmd_id):
-                        cmd_col.update_one(
-                            {"_id": ObjectId(cmd_id)},
-                            {"$set": {
-                                "status": status_str,
-                                "result": result_payload,
-                                "resultPayload": result_payload,
-                                "tallyExternalId": result_payload.get("tallyExternalId") if isinstance(result_payload, dict) else None,
-                                "errorMessage": error_msg,
-                                "completedAt": datetime.now(timezone.utc),
-                                "updatedAt": datetime.now(timezone.utc)
-                            }}
-                        )
-                except Exception as m_err:
-                    logger.debug(f"Direct MongoDB command update skipped: {m_err}")
-
             self.command_processed.emit(cmd_id, cmd_type, success, error_msg or "Executed successfully", error_details if not success else {})
 
     def _enqueue_command_for_tally(

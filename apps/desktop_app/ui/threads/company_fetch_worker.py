@@ -90,22 +90,7 @@ def fetch_real_tally_companies(settings=None, return_port: bool = False) -> tupl
         except Exception as exc:
             logger.debug(f"Direct probe failed on port {p}: {exc}")
 
-    # 2. Try local extractor service if running (development / auto mode only)
-    if auto_connect:
-        try:
-            host = getattr(settings, "host", "127.0.0.1")
-            res = httpx.get(f"http://{host}:8002/extract/companies", timeout=1.0)
-            if res.status_code == 200 and res.json().get("companies"):
-                comps = [
-                    {"name": c.get("name"), "path": c.get("path", "C:\\TallyPrime\\Data"), "guid": c.get("guid", "")}
-                    for c in res.json()["companies"]
-                ]
-                return (comps, True, configured_port) if return_port else (comps, True)
-        except Exception:
-            pass
-
     return ([], False, configured_port) if return_port else ([], False)
-
 
 def fetch_all_companies() -> tuple:
     """Fetches both Cloud registered companies and local Tally companies."""
@@ -237,7 +222,8 @@ def fetch_tally_company_statistics(company_name: str, host: str = "127.0.0.1", p
         with get_tally_lock():
             res = httpx.post(f"http://{host}:{port}/", content=stat_xml, timeout=timeout)
         if res.status_code == 200 and res.text:
-            root = ET.fromstring(res.text)
+            from apps.backend.adapters.tally.response_parser import _sanitize_tally_xml
+            root = ET.fromstring(_sanitize_tally_xml(res.text))
             stat_names = [e.text or "" for e in root.findall(".//STATNAME")]
             stat_vals = []
             for val_tag in root.findall(".//STATVALUE"):

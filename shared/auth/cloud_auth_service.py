@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from shared.config import get_settings
 from shared.logging_config import get_logger
 from shared.cloud.helpers import (
-    _safe_get_collection,
     _get_writable_data_file,
     get_or_create_device_id,
     format_tally_date,
@@ -99,8 +98,6 @@ class CloudAuthService:
 
         # 2. Fallback: Local auth_session.json (if present and valid)
         target_file = AUTH_SESSION_FILE
-        if not target_file.exists() and Path("data/auth_session.json").exists():
-            target_file = Path("data/auth_session.json")
 
         if target_file.exists():
             try:
@@ -207,9 +204,7 @@ class CloudAuthService:
             except Exception:
                 pass
         try:
-            p_file = Path("data/profile.json")
-            if not p_file.exists():
-                p_file = _get_writable_data_file("profile.json")
+            p_file = _get_writable_data_file("profile.json")
             if p_file.exists():
                 with open(p_file, "r", encoding="utf-8") as f:
                     p_data = json.load(f)
@@ -242,10 +237,6 @@ class CloudAuthService:
     def device_id(self, val: Any) -> None:
         if val:
             self._device_id = str(val).strip()
-
-    def sync_user_to_mongodb(self, user_data: Dict[str, Any]) -> None:
-        """Deprecated/Bypassed: User profile is strictly API-driven; direct DB writes are disabled."""
-        return
 
     def send_otp(self, email: str) -> Tuple[bool, str]:
        
@@ -417,16 +408,7 @@ class CloudAuthService:
         except Exception:
             pass
 
-        # 5. Clear local SQLite CompanySyncConfig cache so stale company records do not leak
-        try:
-            from shared.db.session import get_db_session
-            from shared.db.models import CompanySyncConfig
-            with get_db_session() as db_sess:
-                db_sess.query(CompanySyncConfig).delete()
-        except Exception:
-            pass
-
-        # 6. Clear in-memory master & company caches
+        # 5. Clear in-memory master & company caches
         try:
             from apps.backend.adapters.tally.response_parser import _ITEM_MASTER_LOOKUP_CACHE
             _ITEM_MASTER_LOOKUP_CACHE.clear()
@@ -595,50 +577,18 @@ class CloudAuthService:
                 if isinstance(comp_obj, dict):
                     comp_id_val = comp_obj.get("id") or comp_obj.get("_id")
                 from shared.cloud.helpers import set_local_checkpoint
+                from shared.repositories.company_repository import unhide_company_on_dashboard
                 if comp_id_val or company_name:
                     set_local_checkpoint(
                         company_key=comp_id_val or company_name,
                         company_name=company_name,
                         cloud_company_id=str(comp_id_val) if comp_id_val else ""
                     )
-
-                if get_settings().direct_mongo_sync_enabled:
-                    try:
-                        col = _safe_get_collection("companies")
-                        if col is not None:
-                            org_id = self.get_organization_id()
-                            user_email = (
-                                self.current_user.get("email")
-                                or getattr(self, "email", "")
-                                or ""
-                            ).strip().lower()
-
-                            set_data = {
-                                "company_name": company_name,
-                                "name": company_name,
-                                "company_guid": company_guid,
-                                "cloud_company_id": comp_id_val,
-                                "deviceId": self.device_id,
-                                "device_id": self.device_id,
-                                "financial_year_from": financial_year or "01-Apr-2025",
-                                "cloud_linked": True,
-                                "is_sync_enabled": True,
-                                "status": "CONNECTED",
-                                "updated_at": datetime.now(timezone.utc).isoformat()
-                            }
-                            if org_id:
-                                set_data["organizationId"] = org_id
-                                set_data["organization_id"] = org_id
-                            if user_email:
-                                set_data["email"] = user_email
-
-                            col.update_one(
-                                {"company_name": company_name},
-                                {"$set": set_data},
-                                upsert=True
-                            )
-                    except Exception as e:
-                        logger.error(f"Error persisting linked company to MongoDB: {e}")
+                    unhide_company_on_dashboard(
+                        comp_id_val or company_name,
+                        company_name=company_name,
+                        cloud_company_id=str(comp_id_val) if comp_id_val else "",
+                    )
 
                 res_comp = comp_obj if isinstance(comp_obj, dict) else {}
                 return True, str(data.get("message", "Company linked to cloud successfully!")), res_comp
@@ -689,29 +639,6 @@ class CloudAuthService:
                                 company_name=str(c_name or ""),
                                 cloud_company_id=str(c_id or "")
                             )
-
-                    if get_settings().direct_mongo_sync_enabled:
-                        try:
-                            col = _safe_get_collection("companies")
-                            if col is not None:
-                                for c in companies_list:
-                                    c_name = c.get("tallyCompanyName") or c.get("companyName") or c.get("name")
-                                    if c_name:
-                                        col.update_one(
-                                            {"company_name": c_name},
-                                            {"$set": {
-                                                "company_name": c_name,
-                                                "company_guid": c.get("tallyCompanyGuid") or c.get("companyGuid"),
-                                                "cloud_company_id": c.get("id") or c.get("_id"),
-                                                "cloud_linked": True,
-                                                "is_sync_enabled": c.get("isSyncEnabled", True),
-                                                "status": c.get("status", "CONNECTED"),
-                                                "updated_at": datetime.now(timezone.utc).isoformat()
-                                            }},
-                                            upsert=True
-                                        )
-                        except Exception as e:
-                            logger.error(f"Error syncing cloud companies to MongoDB: {e}")
 
                     return True, companies_list
                 return True, []
@@ -908,5 +835,4 @@ __all__ = [
     "AUTH_SESSION_FILE",
     "DEVICE_CONFIG_FILE",
     "_get_writable_data_file",
-    "_safe_get_collection",
 ]

@@ -177,6 +177,7 @@ class ConnectorMainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.sc_dash)
 
     def on_probe_source_selected(self, source_type: str):
+        self.sc_dash.restore_hidden_companies_for_reconnect()
         self.sc_dash.ensure_background_workers_running()
         self.sc_dash.set_source_filter(source_type)
         self.stack.setCurrentWidget(self.sc_dash)
@@ -203,9 +204,10 @@ class ConnectorMainWindow(QMainWindow):
                     self.sc_dash.cleanup()
                 except Exception:
                     pass
-            if getattr(self, "_sc_profile", None) is not None:
+            profile_screen = self._sc_profile
+            if profile_screen is not None:
                 try:
-                    self._sc_profile.reset_fields()
+                    profile_screen.reset_fields()
                 except Exception:
                     pass
             if hasattr(self, "sc_login") and self.sc_login:

@@ -15,28 +15,7 @@ from shared.logging_config import get_logger
 
 logger = get_logger("shared.connection_config")
 
-def _get_writable_data_file(filename: str) -> Path:
-    """Returns a writable Path for app data storage across local and packaged environments."""
-    local_path = Path("data") / filename
-    try:
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        test_file = local_path.parent / ".perm_check"
-        test_file.touch(exist_ok=True)
-        test_file.unlink(missing_ok=True)
-        return local_path
-    except Exception:
-        pass
-
-    local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    fallback = Path(local_app_data) / "CtrlBooks" / "data" / filename
-    try:
-        fallback.parent.mkdir(parents=True, exist_ok=True)
-        return fallback
-    except Exception:
-        import tempfile
-        tmp = Path(tempfile.gettempdir()) / "CtrlBooks" / "data" / filename
-        tmp.parent.mkdir(parents=True, exist_ok=True)
-        return tmp
+from shared.cloud.helpers import _get_writable_data_file
 
 CONFIG_FILE = _get_writable_data_file("connection_config.json")
 

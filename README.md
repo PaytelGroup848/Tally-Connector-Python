@@ -1,25 +1,25 @@
-# CtrlBooks - Python Modular Microservices Architecture
+# CtrlBooks - Pure Cloud Desktop Connector Architecture
 
-A local Windows accounting connector inspired by **BizAnalyst** workflows, with clean separation between **Desktop Executable GUI**, **Background Sync Agent**, **Backend Microservices**, and **Shared Core**.
+A lightweight Windows accounting connector for **CtrlBooks**, built with **PySide6 Desktop GUI**, direct **Tally Prime TDL XML over HTTP**, **Cloud Sync / Command Clients**, and local atomic **JSON** state/queue storage (with zero local MongoDB, SQLite, or SQLAlchemy runtime dependencies).
 
-Supports dual accounting software systems:
+Supports:
 1. **Tally Prime / Tally ERP 9** (via TDL XML over HTTP)
-2. **BUSY Accounting Software** (via isolated provider boundary / Access / SQL / API)
+2. **Central Cloud Sync & 2-Way Command API** (via `httpx` + DPAPI Windows Credential Manager)
 
 ---
 
-## 🏗️ Re-Designed Clean Directory Structure
+## 🏗️ Directory Structure
 
 ```text
 CtrlBooks/
 ├── apps/                        # Application Components
 │   ├── desktop_app/             # Desktop GUI (ctrlbooks.exe)
-│   ├── agent/                   # Background Sync Agent (ctrlbooks_agent.exe)
-│   └── backend/                 # Microservices Core (Gateway & Ports 8001–8009)
-├── shared/                      # Shared Models, Fingerprint Engine & DB Adapter
-├── scripts/                     # Execution, Build & Test Scripts
+│   └── backend/                 # Tally Adapter, Importer Service & OTA Gateway
+├── shared/                      # Shared Cloud Clients, Config & JSON Repositories
+├── scripts/                     # Desktop & Installer Build Scripts
+├── installer/                   # Inno Setup Installer Specification
 ├── docs/                        # Architecture Documentation
-└── data/                        # SQLite Local Database Persistence
+└── data/                        # Local JSON Persistence (checkpoints, queue, config)
 ```
 
 ---
@@ -30,41 +30,31 @@ CtrlBooks/
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+
+# Desktop app runtime only:
 pip install -r requirements.txt
+
+# Or full dev / build / test environment (includes backend gateway, pytest, pyinstaller):
+pip install -r requirements-dev.txt
 ```
 
-### 2. Run Automated Verification Suite
+### 2. Run Unit Test Suite
 ```powershell
-python scripts/verify_all.py
+python -u -m pytest -v
 ```
 
-### 3. Run All Backend Microservices
-```powershell
-python scripts/run_all.py
-```
-
-### 4. Launch Desktop GUI Dashboard
+### 3. Launch Desktop GUI Dashboard
 ```powershell
 python apps/desktop_app/main.py
-```
-
-### 5. Launch Standalone Local Agent
-```powershell
-python apps/agent/main.py
 ```
 
 ---
 
 ## 📦 Building Standalone Executables (`.exe`)
 
-### Build `ctrlbooks.exe`
+### Build `ctrlbooks.exe` + Windows Setup Installer
 ```powershell
-python scripts/build_desktop.py
+python scripts/build_release.py
 ```
 
-### Build `ctrlbooks_agent.exe`
-```powershell
-python scripts/build_agent.py
-```
-
-Swagger API Gateway Docs: **[http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)**
+Gateway OTA / Health API Docs: **[http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)**

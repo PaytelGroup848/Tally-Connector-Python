@@ -10,7 +10,12 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import QThread, Signal
 
-from shared.repositories.company_repository import get_all_company_configs, upsert_company_config
+from shared.repositories.company_repository import (
+    get_all_company_configs,
+    upsert_company_config,
+    is_company_sync_enabled,
+    is_company_hidden_from_dashboard,
+)
 
 from shared.logging_config import get_logger
 
@@ -54,11 +59,6 @@ from apps.desktop_app.ui.threads.sync_handlers import (
 
 logger = get_logger("app.threads.sync_worker")
 
-
-def get_collection(name: str):
-    """Lazy proxy preserving patch targets without loading pymongo in pure cloud mode."""
-    from shared.db.mongo_client import get_collection as _get_collection
-    return _get_collection(name)
 
 # Per-company monotonic timestamp of last full Master/Ledger/Stock/P&L extraction
 # so idle periodic auto-sync ticks do not hammer Tally with redundant heavy XML reports every 60s.
@@ -254,163 +254,7 @@ class BackgroundSyncWorker(QThread):
 
 
     def _resolve_ids(self, c_name: str) -> Tuple[Optional[Any], Optional[Any]]:
-
-        from shared.config import get_settings
-
-        if not get_settings().direct_mongo_sync_enabled:
-            return None, None
-
-        from bson import ObjectId
-
-        c_oid = None
-
-        org_oid = None
-
-        if get_settings().direct_mongo_sync_enabled:
-
-            try:
-
-                comp_doc = get_collection("companies").find_one({
-
-                    "$or": [
-
-                        {"name": c_name},
-
-                        {"company_name": c_name},
-
-                        {"tallyCompanyName": c_name}
-
-                    ]
-
-                })
-
-                if comp_doc:
-
-                    cloud_cid = comp_doc.get("cloud_company_id")
-
-                    if cloud_cid and ObjectId.is_valid(cloud_cid):
-
-                        c_oid = ObjectId(cloud_cid)
-
-                    elif comp_doc.get("_id"):
-
-                        c_oid = comp_doc.get("_id")
-
-                    org_oid = comp_doc.get("organizationId")
-
-            except Exception:
-
-                pass
-
-
-
-        if not c_oid:
-
-            try:
-
-                import re
-
-                def _norm(s):
-
-                    return re.sub(r'[\s\.\(\)\-_]+', '', str(s or '')).lower()
-
-
-
-                ok_c, c_list = cloud_auth_service.get_cloud_companies()
-
-                if ok_c and c_list:
-
-                    for c in c_list:
-
-                        c_n = c.get("tallyCompanyName") or c.get("companyName") or c.get("name") or ""
-
-                        if c_n.strip().lower() == c_name.strip().lower() or _norm(c_n) == _norm(c_name):
-
-                            cid = c.get("id") or c.get("_id")
-
-                            if cid and ObjectId.is_valid(cid):
-
-                                c_oid = ObjectId(cid)
-
-                            c_org = c.get("organizationId") or c.get("organization_id")
-
-                            if c_org and not org_oid and ObjectId.is_valid(str(c_org)):
-
-                                org_oid = ObjectId(str(c_org))
-
-                            break
-
-            except Exception:
-
-                pass
-
-
-
-        if not org_oid and get_settings().direct_mongo_sync_enabled:
-
-            try:
-
-                org_doc = get_collection("organizations").find_one()
-
-                if org_doc:
-
-                    org_oid = org_doc.get("_id")
-
-            except Exception:
-
-                pass
-
-
-
-        if not org_oid:
-
-            org_val = getattr(cloud_auth_service, "organization_id", None)
-
-            if not org_val and isinstance(getattr(cloud_auth_service, "current_user", None), dict):
-
-                org_val = cloud_auth_service.current_user.get("organizationId") or cloud_auth_service.current_user.get("organization_id")
-
-            if org_val and ObjectId.is_valid(str(org_val)):
-
-                try:
-
-                    org_oid = ObjectId(str(org_val))
-
-                except Exception:
-
-                    pass
-
-
-
-        if isinstance(org_oid, str) and len(org_oid) == 24:
-
-            try:
-
-                org_oid = ObjectId(org_oid)
-
-            except Exception:
-
-                pass
-
-
-
-        if isinstance(c_oid, str) and len(c_oid) == 24:
-
-            try:
-
-                c_oid = ObjectId(c_oid)
-
-            except Exception:
-
-                pass
-
-
-
-        final_org: Optional[ObjectId] = org_oid if isinstance(org_oid, ObjectId) else None
-
-        final_comp: Optional[ObjectId] = c_oid if isinstance(c_oid, ObjectId) else None
-
-        return final_org, final_comp
+        return None, None
 
 
 
@@ -668,6 +512,14 @@ class BackgroundSyncWorker(QThread):
         c_guid: str = str(comp.get("company_guid") or "")
 
         cloud_cid: Optional[str] = comp.get("cloud_company_id") or comp.get("id")
+
+        if (getattr(self, "is_periodic", False) or not self.target_company) and (
+            comp.get("is_sync_enabled") is False
+            or is_company_hidden_from_dashboard(c_name, cloud_company_id=str(cloud_cid or ""))
+            or ("is_sync_enabled" not in comp and not is_company_sync_enabled(self.source, c_name))
+        ):
+            logger.info(f"Skipping sync for '{c_name}': sync is disabled or company is hidden.")
+            return False, ""
         local_cp: Optional[Dict[str, Any]] = None
 
         if not cloud_cid or not isinstance(cloud_cid, str) or len(str(cloud_cid).strip()) != 24:
@@ -734,8 +586,6 @@ class BackgroundSyncWorker(QThread):
 
             c_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"ctrlbooks.tally.{c_name.strip().lower()}"))
 
-
-
         org_oid, c_oid = self._resolve_ids(c_name)
 
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -764,23 +614,6 @@ class BackgroundSyncWorker(QThread):
                         from_alter_id = int(raw_alt)
                     except (ValueError, TypeError):
                         from_alter_id = None
-
-            if from_alter_id is None:
-                from shared.config import get_settings
-                if get_settings().direct_mongo_sync_enabled:
-                    try:
-                        comp_doc = get_collection("companies").find_one({
-                            "$or": [{"company_name": c_name}, {"name": c_name}, {"tallyCompanyName": c_name}, {"company_name": tally_c_name}]
-                        })
-                        if comp_doc:
-                            raw_alt = comp_doc.get("last_voucher_alter_id")
-                            if raw_alt is not None:
-                                try:
-                                    from_alter_id = int(raw_alt)
-                                except (ValueError, TypeError):
-                                    from_alter_id = None
-                    except Exception as e_alt:
-                        logger.debug(f"Could not load last_voucher_alter_id for '{c_name}': {e_alt}")
 
         comp_from_date = self.from_date
         comp_to_date = self.to_date
@@ -933,6 +766,12 @@ class BackgroundSyncWorker(QThread):
 
             self.progress_changed.emit(base_pct + 95, f"⚠️ '{c_name}': {push_msg}")
 
+            extracted_ledgers.clear()
+            extracted_stock_items.clear()
+            extracted_vouchers.clear()
+            extracted_pl_accounts.clear()
+            from shared.memory_trim import trim_process_memory
+            trim_process_memory(empty_working_set=True)
             return False, f"{c_name}: {push_msg}"
 
         if skipped_heavy_masters and not extracted_vouchers:
@@ -956,6 +795,14 @@ class BackgroundSyncWorker(QThread):
         total_voucher_count = len(extracted_vouchers)
         total_ledger_count = len(extracted_ledgers)
         total_item_count = len(extracted_stock_items)
+
+        # Free extracted payload lists immediately after cloud push & reconciliation
+        extracted_ledgers.clear()
+        extracted_stock_items.clear()
+        extracted_vouchers.clear()
+        extracted_pl_accounts.clear()
+        from shared.memory_trim import trim_process_memory
+        trim_process_memory(empty_working_set=True)
 
         if not is_date_filtered:
             try:
@@ -1010,48 +857,6 @@ class BackgroundSyncWorker(QThread):
             last_synced_to_date=fmt_comp_to
 
         )
-
-
-
-        from shared.config import get_settings
-
-        if get_settings().direct_mongo_sync_enabled:
-
-            try:
-
-                col = get_collection("companies")
-
-                col.update_one(
-
-                    {"$or": [{"company_name": c_name}, {"name": c_name}, {"tallyCompanyName": c_name}]},
-
-                    {"$set": {
-
-                        "status": "SYNCED",
-
-                        "last_sync_at": now_iso,
-
-                        "last_alter_id": last_alter_id,
-
-                        "last_voucher_alter_id": max_voucher_alter,
-
-                        "stats": stats_dict
-
-                    }},
-
-                    upsert=True
-
-                )
-
-                from shared.repositories.company_repository import update_company_last_alter_id
-
-                update_company_last_alter_id("TALLY", c_name, last_alter_id)
-
-            except Exception as e_s:
-
-                logger.debug(f"Could not persist company stats to MongoDB: {e_s}")
-
-
 
         # Instantly notify Desktop UI to update company card chips in 0ms
 
@@ -1139,7 +944,15 @@ class BackgroundSyncWorker(QThread):
 
                 if target_cfg:
 
-                    enabled_companies = [target_cfg]
+                    if getattr(self, "is_periodic", False) and not target_cfg.get("is_sync_enabled", True):
+
+                        logger.info(f"Periodic sync skipped for '{self.target_company}': sync is disabled.")
+
+                        enabled_companies = []
+
+                    else:
+
+                        enabled_companies = [target_cfg]
 
                 else:
 
@@ -1147,21 +960,37 @@ class BackgroundSyncWorker(QThread):
 
                     cp = get_local_checkpoint(self.target_company) or {}
 
-                    enabled_companies = [{
+                    if getattr(self, "is_periodic", False) and (
 
-                        "company_name": self.target_company,
+                        cp.get("is_sync_enabled") is False
 
-                        "source_type": self.source,
+                        or ("is_sync_enabled" not in cp and not is_company_sync_enabled(self.source, self.target_company))
 
-                        "cloud_company_id": cp.get("cloud_company_id"),
+                    ):
 
-                        "company_guid": cp.get("company_guid"),
+                        logger.info(f"Periodic sync skipped for '{self.target_company}': sync is disabled.")
 
-                        "last_alter_id": cp.get("last_alter_id", 0),
+                        enabled_companies = []
 
-                        "last_voucher_alter_id": cp.get("last_voucher_alter_id", 0)
+                    else:
 
-                    }]
+                        enabled_companies = [{
+
+                            "company_name": self.target_company,
+
+                            "source_type": self.source,
+
+                            "cloud_company_id": cp.get("cloud_company_id"),
+
+                            "company_guid": cp.get("company_guid"),
+
+                            "last_alter_id": cp.get("last_alter_id", 0),
+
+                            "last_voucher_alter_id": cp.get("last_voucher_alter_id", 0),
+
+                            "is_sync_enabled": cp.get("is_sync_enabled", True),
+
+                        }]
 
             else:
 
@@ -1183,6 +1012,12 @@ class BackgroundSyncWorker(QThread):
 
                     if matched_cfg:
 
+                        if not matched_cfg.get("is_sync_enabled", True) or is_company_hidden_from_dashboard(oc_name):
+
+                            logger.info(f"Skipping open company '{oc_name}': sync disabled or hidden in configuration.")
+
+                            continue
+
                         comp_dict = dict(matched_cfg)
 
                         comp_dict["company_name"] = oc_name
@@ -1197,6 +1032,17 @@ class BackgroundSyncWorker(QThread):
 
                         cp = get_local_checkpoint(oc_name) or {}
 
+                        if (
+                            cp.get("is_sync_enabled") is False
+                            or cp.get("hidden_from_dashboard") is True
+                            or is_company_hidden_from_dashboard(oc_name)
+                            or ("is_sync_enabled" not in cp and not is_company_sync_enabled(self.source, oc_name))
+                        ):
+
+                            logger.info(f"Skipping open company '{oc_name}': sync disabled or hidden in local checkpoint.")
+
+                            continue
+
                         enabled_companies.append({
 
                             "company_name": oc_name,
@@ -1210,6 +1056,8 @@ class BackgroundSyncWorker(QThread):
                             "last_alter_id": cp.get("last_alter_id", 0),
 
                             "last_voucher_alter_id": cp.get("last_voucher_alter_id", 0),
+
+                            "is_sync_enabled": cp.get("is_sync_enabled", True),
 
                         })
 
@@ -1281,7 +1129,7 @@ class BackgroundSyncWorker(QThread):
 
                 time.sleep(0.2)
 
-                self.sync_completed.emit(f"Synced {synced_count} company with Cloud & Database successfully.")
+                self.sync_completed.emit(f"Synced {synced_count} company with Cloud successfully.")
 
             else:
 

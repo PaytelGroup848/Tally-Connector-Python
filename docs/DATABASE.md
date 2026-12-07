@@ -1,90 +1,43 @@
-# CtrlBooks — Database Foundation & Persistence Layer (Module 2)
+# CtrlBooks — Storage & Persistence Architecture (Pure Cloud + Atomic JSON)
 
-This document details the production-ready database architecture, ORM schema models, repository access pattern, and Alembic migration system established in **Module 2**.
-
----
-
-## 1. Database Strategy & Environment Architecture
-
-- **Development Engine**: SQLite (`sqlite:///data/ctrlbooks.db`) with Write-Ahead Logging (`PRAGMA journal_mode=WAL;`) and foreign key enforcement on connection.
-- **Production Engine**: PostgreSQL (or MySQL / SQL Server) configured via `DATABASE_URL`.
-- **Connection Management**:
-  - `QueuePool` for production database servers with configurable `DATABASE_POOL_SIZE` (default 5), `DATABASE_MAX_OVERFLOW` (10), and `DATABASE_POOL_TIMEOUT` (30s).
-  - Thread-safe session context manager `get_db_session()` and FastAPI dependency `get_db()` with automatic commit, rollback safety, and session cleanup.
+CtrlBooks operates with **zero local SQL or MongoDB databases** (`sqlite3`, `sqlalchemy`, `alembic`, and `pymongo` are not used at runtime). All durable client state lives in local JSON files and Windows Credential Manager, synchronized with the CtrlBooks Cloud backend (`https://connector.cloudata.in/api/connector`).
 
 ---
 
-## 2. Core Schema Entities (14 Tables)
+## 1. Local Storage Map
 
-All tables use UTC timezone-aware timestamps (`created_at`, `updated_at`), indexed foreign keys, constraints, and string UUID primary keys (`id`).
-
-| Entity Table | Primary Key | Description & Key Columns |
-|---|---|---|
-| **`users`** | UUID | User identity foundation (`full_name`, `email`, `mobile`, `password_hash`, `status`, `last_login_at`). |
-| **`roles`** | UUID | System roles (`name`, `description`). |
-| **`user_roles`** | UUID | User role assignment junction (`user_id`, `role_id`). |
-| **`connectors`** | UUID | Connector metadata (`name`, `connector_type`, `status`, `is_active`, `source_id`, `destination_id`, `last_sync_at`, `deleted_at`). Supports soft delete. |
-| **`data_sources`** | UUID | Source configurations (`name`, `source_type`, `status`, `configuration_json`, `deleted_at`). Supports soft delete and secret masking. |
-| **`destinations`** | UUID | Target sync destinations (`name`, `destination_type`, `status`, `configuration_json`, `deleted_at`). Supports soft delete and secret masking. |
-| **`field_mappings`** | UUID | Source to target field mappings (`connector_id`, `source_field`, `destination_field`, `transform_rule`, `is_required`). |
-| **`sync_jobs_v2`** | UUID | Sync execution tracking (`connector_id`, `status`, `started_at`, `completed_at`, `records_read`, `records_processed`, `records_success`, `records_failed`, `error_message`). |
-| **`sync_errors`** | UUID | Record-level sync failure logs (`job_id`, `record_reference`, `error_code`, `error_message`, `retry_count`). |
-| **`activity_logs`** | UUID | User and connector audit history (`user_id`, `connector_id`, `event_type`, `status`, `message`, `request_id`). |
-| **`notifications`** | UUID | Application notifications (`user_id`, `severity`, `title`, `message`, `is_read`, `read_at`). |
-| **`application_settings`** | UUID | Application settings (`scope`, `key`, `value_json`, `updated_by`). Unique per `(scope, key)`. |
-| **`health_history`** | UUID | Monitoring history (`component`, `status`, `latency_ms`, `details_json`, `checked_at`). |
-| **`sync_checkpoints`** | UUID | Incremental sync state (`connector_id`, `entity_name`, `checkpoint_value`, `last_processed_at`). |
+| Data Store | Default Location (`frozen` EXE / Dev) | Module | Purpose |
+|---|---|---|---|
+| **Sync Checkpoints** | `<app_dir>/data/sync_checkpoints.json` | `shared/cloud/helpers.py` | Stores `last_alter_id`, `last_voucher_alter_id`, sync date ranges (`sync_from_date`, `sync_to_date`), `cloud_company_id`, `is_sync_enabled`, `hidden_from_dashboard`, and cached stats per company. |
+| **Connection Config** | `<app_dir>/data/connection_config.json` | `shared/connection_config.py` | Stores Tally `tally_host`, `tally_port`, `auto_connect`, and `sync_interval_minutes`. |
+| **Device Identity** | `<app_dir>/data/device_id.json` | `shared/cloud/helpers.py` | Stores persistent connector `device_id` UUID sent during auth, heartbeats, and syncs. |
+| **Offline Command Queue** | `<app_dir>/data/pending_vouchers.json` | `shared/repositories/voucher_queue_repository.py` | Stores incoming Cloud commands (`PENDING_TALLY`, `COMPLETED`, `FAILED`) when Tally is offline or the target company is closed; drained in Priority (`Party=1 -> Item=2 -> Voucher=3`) + FIFO order. Completed records are capped at the 100 most recent entries. |
+| **Activity History** | `~/.ctrlbooks/activity_history.json` | `shared/repositories/activity_history_repository.py` | Stores the most recent 200 command execution records, filtered by `organization_id` and `user_email`. |
+| **Auth Session Vault** | Windows Credential Manager (`CtrlBooks:UserSession`) | `shared/auth/win_credential_store.py` | DPAPI-encrypted Windows credential blob storing access/refresh tokens and user profile with a 15-day TTL (`SESSION_LIFETIME_SECONDS`). |
 
 ---
 
-## 3. Data Access & Repository Pattern
+## 2. Executable-Relative Path Resolution & Legacy Compatibility
 
-All models are accessed through type-safe repository classes extending `BaseRepository[T]`:
+In packaged Windows builds (`getattr(sys, "frozen", False)`), manual launches run with `CWD={app}` while Windows Startup auto-launches start with `CWD=C:\Windows\System32`. To guarantee both modes read the exact same state:
 
-```python
-from shared.db.session import get_db_session
-from shared.repositories import UserRepository, ConnectorRepository
-
-with get_db_session() as db:
-    user_repo = UserRepository()
-    user = user_repo.get_by_email(db, "admin@example.com")
-```
-
-### Key Repository Features:
-1. **Soft Delete Filtering**: Queries on soft-deletable entities (`connectors`, `data_sources`, `destinations`) exclude soft-deleted items by default.
-2. **Transaction Rollback Safety**: Any database integrity violation or exception automatically triggers a rollback and raises a clean domain exception (`ConflictException`, `ValidationError`, `AppException`).
-3. **Secret Protection**: Data source and destination configurations provide `get_configuration(mask_secrets=True)` sanitizing passwords and API keys.
+1. `_get_writable_data_file(filename)` in `shared/cloud/helpers.py` resolves `<exe_dir>/data/<filename>` first (falling back to `%LOCALAPPDATA%\CtrlBooks\data\<filename>` if install dir is read-only).
+2. **Legacy Migration:** If only the legacy `%LOCALAPPDATA%\CtrlBooks\data\<filename>` exists, it is copied once non-destructively via `shutil.copy2()`.
+3. **Split-Directory Conflict Protection:** If both paths exist with differing contents, CtrlBooks never overwrites or merges them automatically — it keeps the active file intact and records the conflict in `DATA_PATH_CONFLICTS` (`get_data_path_conflicts()`).
 
 ---
 
-## 4. Alembic Migrations
+## 3. Repository Layer (`shared/repositories/`)
 
-Alembic configuration is initialized in `alembic.ini` and `shared/db/migrations/`:
-
-### Create a Naming Migration
-```powershell
-alembic revision -m "add_new_feature_table"
-```
-
-### Apply Migrations
-```powershell
-alembic upgrade head
-```
-
-### Startup Automatic Initialization
-Application startup automatically invokes `shared.database.initialize_database()`, executing ORM table initialization and safe forward schema creation without dropping existing tables.
+- **`company_repository.py`**: Reads/writes company sync configuration (`is_sync_enabled`, `hidden_from_dashboard`, `last_alter_id`) backed directly by `sync_checkpoints.json` and live Cloud company lists (`cloud_auth_service.get_cloud_companies()`). Uses `_CHECKPOINT_LOCK` + temp-file `os.replace()` atomic writes (`_write_checkpoints_atomic`).
+- **`voucher_queue_repository.py`**: Manages `pending_vouchers.json` for queued Tally commands, idempotent by `cmd_id`, sorted by `_queue_sort_key` (`priority`, `created_at`, `seq`).
+- **`activity_history_repository.py`**: Manages tenant-isolated command execution logs in `~/.ctrlbooks/activity_history.json`.
 
 ---
 
-## 5. Environment Variables for Database
+## 4. Cloud Synchronization & Backup / Recovery Considerations
 
-Add database settings to `.env`:
-
-```ini
-# PostgreSQL (Production) or SQLite (Development)
-DATABASE_URL=sqlite:///data/ctrlbooks.db
-
-DATABASE_POOL_SIZE=5
-DATABASE_MAX_OVERFLOW=10
-DATABASE_POOL_TIMEOUT=30
-```
+- **Authoritative Cloud Data:** Ledgers, Stock Items, P&L Accounts, and Vouchers are pushed in batches to `POST /api/connector/:companyId/sync/batch` and stored on the CtrlBooks Cloud backend.
+- **Checkpoint Recovery:** Deleting or resetting a company's checkpoint triggers a safe full sync (`INITIAL`) from Tally Prime on the next run without data loss.
+- **Safe Client Backups:** Backing up `<app_dir>/data/` preserves all local sync checkpoints, date configurations, pending offline commands, and connection preferences (`connection_config.json`, `sync_checkpoints.json`, `pending_vouchers.json`, `device_id.json`).
+- **Test Isolation:** `tests/conftest.py` redirects all JSON paths to pytest's `tmp_path`, mocks Windows Credential Manager functions in memory, and clears in-memory session tokens during tests so real `data/` files and user credentials are never modified.

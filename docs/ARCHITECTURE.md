@@ -1,130 +1,115 @@
-# CtrlBooks - Re-Designed Modular Architecture Guide
-*(Dual Software Support: Tally Prime & BUSY Accounting)*
+# CtrlBooks — System Architecture Guide
 
-Welcome to the updated **CtrlBooks** architecture documentation.
-The project is organized into a clean, service-oriented structure isolating the **Desktop Application GUI (`ctrlbooks.exe`)**, the **Local Sync Agent (`ctrlbooks_agent.exe`)**, the **Backend Microservices Core**, and **Shared Libraries**.
+*(Pure Cloud + Local JSON Desktop Connector with Tally Prime TDL XML over HTTP)*
+
+**CtrlBooks** is a Windows accounting bridge connecting **Tally Prime / Tally ERP 9** to the CtrlBooks Cloud platform (`https://connector.cloudata.in/api/connector` and `https://ctrlbooks.com`). There are zero local databases (`sqlite3`, `sqlalchemy`, `pymongo`) or separate local microservice processes in the runtime architecture.
 
 ---
 
-## 1. System Architecture Overview
+## 1. High-Level Architecture
 
 ```text
 +-------------------------------------------------------------------------+
-|                    Desktop App (ctrlbooks.exe)              |
-|                             (apps/desktop_app)                          |
+|                  Desktop Application (ctrlbooks.exe)                    |
+|                           apps/desktop_app/                             |
+|  - PySide6 GUI (Login, Probe, Dashboard, Profile, Settings, Activity)   |
+|  - BackgroundSyncWorker (Tally -> Cloud incremental & full sync)        |
+|  - RemoteCommandWorker  (Cloud -> Tally 2-way commands + offline queue) |
+|  - OTAUpdater           (Version checks & installer updates)            |
++--------------------+---------------------------------+------------------+
+                     |                                 |
+      TDL XML / HTTP | (Port 9000 / configured)        | HTTPS REST API
+                     v                                 v
++----------------------------------+     +--------------------------------+
+|      Tally Prime / ERP 9         |     |  CtrlBooks Cloud Platform      |
+|  Local HTTP/XML Server           |     |  connector.cloudata.in         |
+|  (apps/backend/adapters/tally &  |     |  - OTP Auth & JWT Refresh      |
+|   apps/backend/services)         |     |  - Companies, Sync Batch,      |
++----------------------------------+     |    Commands, Heartbeat         |
+                                         +--------------------------------+
+                     |
+      Local JSON +   | (data/ + Windows Credential Manager DPAPI)
+      DPAPI Vault    v
 +-------------------------------------------------------------------------+
-                                     |
-                                     v
+|                         Shared Core (shared/)                           |
+|  - auth/ (CloudAuthService, WinCredentialStore)                         |
+|  - cloud/ (CloudSyncClient, CloudCommandClient, helpers, group resolver)|
+|  - repositories/ (Company, VoucherQueue, ActivityHistory JSON repos)    |
+|  - updater.py, connection_config.py, memory_trim.py, config.py          |
 +-------------------------------------------------------------------------+
-|                  Local Sync Agent (ctrlbooks_agent.exe)                        |
-|                               (apps/agent)                              |
-+-------------------------------------------------------------------------+
-                                     |
-                                     v
-+-------------------------------------------------------------------------+
-|                        API Gateway (Port 8000)                          |
-|                          (apps/backend/gateway)                         |
-+-------------------------------------------------------------------------+
-                                     |
-            +------------------------+------------------------+
-            |                                                 |
-            v                                                 v
-+-----------------------+                         +-----------------------+
-|  Tally Adapter (8002) |                         |  BUSY Adapter (8003)  |
-|  (apps/backend/...)   |                         |  (apps/backend/...)   |
-+-----------+-----------+                         +-----------+-----------+
-            \                                                 /
-             +-----------------------+-----------------------+
-                                     |
-                                     v
-                     +-------------------------------+
-                     | Normalization Service (8004)  |
-                     +---------------+---------------+
-                                     |
-                                     v
-                     +-------------------------------+
-                     | Change Detection Svc (8006)   |
-                     +---------------+---------------+
-                                     |
-                                     v
-                     +-------------------------------+
-                     |   Storage Service (8007)      | (SQLite: data/ctrlbooks.db)
-                     +-------------------------------+
+
+Standalone OTA / Distribution Server (Port 8000):
+  apps/backend/gateway/main.py  ->  GET /version, /api/version,
+                                    /downloads/{filename}, /health, /api/health
 ```
 
 ---
 
-## 2. Directory Structure
+## 2. Repository Directory Structure
 
 ```text
-CtrlBooks/
-├── apps/                        # Application Entry Points
-│   ├── desktop_app/             # Desktop App GUI (ctrlbooks.exe target)
-│   │   ├── main.py              # Tkinter GUI & status dashboard entry point
-│   │   ├── ui.py                # Dashboard & Live Activity Log UI component
-│   │   └── ctrlbooks.spec # PyInstaller build spec
-│   ├── agent/                   # Local Sync Agent (ctrlbooks_agent.exe target)
-│   │   ├── main.py              # Standalone background agent entry point
-│   │   ├── agent_service.py     # Tally & BUSY background sync watcher
-│   │   └── ctrlbooks_agent.spec        # PyInstaller build spec
-│   └── backend/                 # Backend Microservices Hub
-│       ├── gateway/             # API Gateway (Port 8000)
-│       │   └── main.py
-│       └── services/            # Isolated Microservices (Ports 8001–8009)
-│           ├── connection_service/       # Port 8001: Connectivity status prober
-│           ├── tally_adapter/            # Port 8002: TDL XML over HTTP adapter
-│           ├── busy_adapter/             # Port 8003: BUSY provider boundary
-│           ├── normalization_service/    # Port 8004: Data normalization engine
-│           ├── sync_service/             # Port 8005: Sync orchestrator service
-│           ├── change_detection_service/ # Port 8006: SHA-256 fingerprint diffing
-│           ├── storage_service/          # Port 8007: SQLite persistence layer
-│           ├── audit_service/            # Port 8008: Audit trail service
-│           └── company_service/          # Port 8009: Company management service
-├── shared/                      # Shared Contracts & Core Utilities
-│   ├── database.py              # Thread-safe SQLite DB manager
-│   ├── fingerprint.py           # SHA-256 data hashing engine
-│   └── models.py                # Unified Pydantic data schemas
-├── scripts/                     # Execution, Verification & Build Scripts
-│   ├── run_all.py               # Launcher for microservices
-│   ├── verify_all.py            # Automated health & pipeline test suite
-│   ├── build_desktop.py         # PyInstaller builder for ctrlbooks.exe
-│   └── build_agent.py           # PyInstaller builder for ctrlbooks_agent.exe
-├── docs/                        # Project Documentation
-│   └── ARCHITECTURE.md
-├── data/                        # Local Storage Directory (ctrlbooks.db)
-├── requirements.txt
-└── README.md
+LR_Analyst_Connector/
+├── apps/
+│   ├── desktop_app/                 # PySide6 Desktop GUI & Background Workers
+│   │   ├── main.py                  # Desktop entry point (ctrlbooks.exe)
+│   │   ├── ctrlbooks.spec           # PyInstaller bundle specification
+│   │   ├── assets/                  # App icons & UI graphics
+│   │   ├── styles/                  # Color tokens & spacing
+│   │   └── ui/
+│   │       ├── main_window.py       # Navigation shell, Web View launcher, OTA hooks
+│   │       ├── tray_icon.py         # System tray integration
+│   │       ├── screens/             # Login, Probe, Dashboard, Settings, Profile, History, SysReq
+│   │       ├── threads/             # BackgroundSyncWorker, RemoteCommandWorker, handlers/
+│   │       └── widgets/             # Header, Footer, Toasts, Dialogs
+│   └── backend/
+│       ├── requirements.txt         # Gateway & backend-only dependencies
+│       ├── adapters/tally/          # TallyClient, TallyImporter, RequestBuilder, ResponseParser, xml_builders/
+│       ├── services/
+│       │   └── importer_service.py  # Voucher/Ledger/Item payload validation & idempotency
+│       ├── gateway/
+│       │   └── main.py              # FastAPI OTA & health distribution gateway (Port 8000)
+│       └── static/                  # Gateway HTML assets
+├── shared/
+│   ├── config.py                    # Settings & environment configuration
+│   ├── constants.py                 # APP_NAME, APP_VERSION, Environment, ErrorCode
+│   ├── connection_config.py         # Tally host/port, AUTO port probe, sync interval config
+│   ├── cloud_client.py              # Requests retry client used by updater
+│   ├── updater.py                   # OTA update check, download, SHA-256 verification
+│   ├── tally_lock.py                # Re-entrant lock serializing Tally HTTP XML calls
+│   ├── memory_trim.py               # Working-set & GC memory trimming helpers
+│   ├── system_startup.py            # Windows Run registry auto-launch management
+│   ├── logging_config.py            # Rotating UTF-8 logs + secret masking filter
+│   ├── auth/
+│   │   ├── cloud_auth_service.py    # Cloud OTP login, JWT refresh, company/command delegates
+│   │   └── win_credential_store.py  # Native advapi32 Windows Credential Manager (15-day TTL)
+│   ├── cloud/
+│   │   ├── cloud_sync_client.py     # /sync/start, /sync/batch, /sync/complete payload builders
+│   │   ├── cloud_command_client.py  # /commands, /commands/:id/result, /config, /heartbeat, /version
+│   │   ├── helpers.py               # Writable data path resolution, atomic JSON checkpoints
+│   │   └── voucher_group_resolver.py# Tally P&L ledger group & voucher group resolution
+│   └── repositories/
+│       ├── company_repository.py    # Local checkpoint-backed company config & visibility flags
+│       ├── voucher_queue_repository.py # Offline Priority+FIFO pending voucher JSON queue
+│       └── activity_history_repository.py # Tenant-isolated command activity JSON history
+├── scripts/
+│   ├── build_desktop.py             # Runs PyInstaller with apps/desktop_app/ctrlbooks.spec
+│   ├── build_installer.py           # Runs Inno Setup Compiler (ISCC.exe)
+│   └── build_release.py             # End-to-end EXE + Setup installer release pipeline
+├── installer/
+│   ├── ctrlbooks_setup.iss          # Inno Setup Windows installer script
+│   └── terms_and_conditions.txt     # License text bundled in setup wizard
+├── data/                            # Local JSON runtime state (gitignored except .gitkeep)
+├── docs/                            # Project architecture & module documentation
+├── tests/                           # Pytest isolated unit regression suite
+├── requirements.txt                 # Desktop application runtime dependencies
+├── requirements-dev.txt             # Development, PyInstaller build, and pytest dependencies
+└── version.json                     # Current OTA release version, download URL & SHA-256 metadata
 ```
 
 ---
 
-## 3. Microservices & Port Reference
+## 3. Build Outputs
 
-| Service Name | Port | Location | Description |
-|---|---|---|---|
-| **API Gateway** | `8000` | `apps/backend/gateway/main.py` | Central entry point routing external requests |
-| **Connection Service** | `8001` | `apps/backend/services/connection_service` | Probes live Tally (HTTP) & BUSY (Process/DB) |
-| **Tally Adapter** | `8002` | `apps/backend/services/tally_adapter` | TDL XML request generator & extractor |
-| **BUSY Adapter** | `8003` | `apps/backend/services/busy_adapter` | Provider boundary for BUSY MS Access/SQL/API |
-| **Normalization Service** | `8004` | `apps/backend/services/normalization_service` | Converts raw records to canonical LR format |
-| **Sync Service** | `8005` | `apps/backend/services/sync_service` | Background sync orchestrator |
-| **Change Detection** | `8006` | `apps/backend/services/change_detection_service` | SHA-256 fingerprint diff engine |
-| **Storage Service** | `8007` | `apps/backend/services/storage_service` | SQLite thread-safe persistence layer |
-| **Audit Service** | `8008` | `apps/backend/services/audit_service` | System audit trail and event logger |
-| **Company Service** | `8009` | `apps/backend/services/company_service` | Tally & BUSY company registration |
-
----
-
-## 4. How to Build Executables
-
-### Build Desktop App (`ctrlbooks.exe`)
-```powershell
-python scripts/build_desktop.py
-```
-Output: `dist/ctrlbooks/ctrlbooks.exe`
-
-### Build Local Agent (`ctrlbooks_agent.exe`)
-```powershell
-python scripts/build_agent.py
-```
-Output: `dist/ctrlbooks_agent/ctrlbooks_agent.exe`
+- **Standalone Desktop Executable:** `python scripts/build_desktop.py` -> `dist/ctrlbooks/ctrlbooks.exe`
+- **Windows Setup Installer:** `python scripts/build_installer.py` -> `dist/CtrlBooks_Setup_v<version>.exe`
+- **Full Release Pipeline:** `python scripts/build_release.py`

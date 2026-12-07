@@ -108,7 +108,7 @@ def test_cloud_sync_client_sends_signed_balances():
 
     captured_batches = []
     class MockHttp:
-        def post(self, url, json=None, headers=None):
+        def post(self, url, json=None, headers=None, timeout=None, **kwargs):
             captured_batches.append(json)
             class MockResp:
                 status_code = 200
