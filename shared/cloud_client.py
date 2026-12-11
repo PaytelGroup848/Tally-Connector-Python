@@ -119,7 +119,7 @@ class CloudClient:
         POST /api/v1/connector/sync-masters
         Pushes extracted master records (Ledgers, Stock Items, Groups) to Central Cloud Server.
         """
-        payload = masters_data if isinstance(masters_data, dict) else {"masters": masters_data}
+        payload: Dict[str, Any] = dict(masters_data) if isinstance(masters_data, dict) else {"masters": masters_data}
         if company_identifier and "company_identifier" not in payload:
             payload["company_identifier"] = company_identifier
 
@@ -132,7 +132,7 @@ class CloudClient:
         POST /api/v1/connector/sync-vouchers
         Pushes extracted voucher records (Sales, Receipts, Daybook) to Central Cloud Server.
         """
-        payload = vouchers_data if isinstance(vouchers_data, dict) else {"vouchers": vouchers_data}
+        payload: Dict[str, Any] = dict(vouchers_data) if isinstance(vouchers_data, dict) else {"vouchers": vouchers_data}
         if company_identifier and "company_identifier" not in payload:
             payload["company_identifier"] = company_identifier
 

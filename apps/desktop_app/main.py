@@ -5,9 +5,52 @@ Main executable entry point for ctrlbooks.exe
 Initializes the PySide6 QApplication, application icon, and ConnectorMainWindow shell.
 """
 
+import os
 import sys
 import ctypes
 from pathlib import Path
+
+
+def _configure_frozen_dll_search_paths() -> None:
+    """Ensure PySide6, shiboken6, and bundled MSVC runtime folders are searchable on Windows."""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return
+
+    candidate_dirs = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass)
+        candidate_dirs.extend([base, base / "PySide6", base / "shiboken6"])
+
+    exe_dir = Path(sys.executable).resolve().parent
+    internal_dir = exe_dir / "_internal"
+    candidate_dirs.extend([
+        exe_dir,
+        internal_dir,
+        internal_dir / "PySide6",
+        internal_dir / "shiboken6",
+    ])
+
+    seen = set()
+    existing_dirs = []
+    for d in candidate_dirs:
+        resolved = str(d)
+        if resolved not in seen and d.is_dir():
+            seen.add(resolved)
+            existing_dirs.append(resolved)
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(resolved)
+                except OSError:
+                    pass
+
+    if existing_dirs:
+        current_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = os.pathsep.join(existing_dirs + ([current_path] if current_path else []))
+
+
+_configure_frozen_dll_search_paths()
+
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon

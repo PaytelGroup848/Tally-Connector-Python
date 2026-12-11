@@ -18,6 +18,26 @@ datas = []
 if os.path.exists(assets_dir):
     datas.append((assets_dir, os.path.join('apps', 'desktop_app', 'assets')))
 
+# Bundle MSVC++ runtime DLLs alongside python3.dll in _internal root so clean Windows Server machines do not fail loading Qt/shiboken
+binaries = []
+try:
+    import PySide6 as _pyside6_pkg
+    _pyside6_dir = os.path.dirname(_pyside6_pkg.__file__)
+    for _crt_dll in (
+        'msvcp140.dll',
+        'msvcp140_1.dll',
+        'msvcp140_2.dll',
+        'msvcp140_codecvt_ids.dll',
+        'concrt140.dll',
+        'vcruntime140.dll',
+        'vcruntime140_1.dll',
+    ):
+        _crt_path = os.path.join(_pyside6_dir, _crt_dll)
+        if os.path.exists(_crt_path):
+            binaries.append((_crt_path, '.'))
+except Exception:
+    pass
+
 icon_file = os.path.join(assets_dir, 'app_icon.ico')
 if not os.path.exists(icon_file):
     icon_file = os.path.join(assets_dir, 'app_icon.png')
@@ -25,7 +45,7 @@ if not os.path.exists(icon_file):
 a = Analysis(
     [os.path.join(project_dir, 'apps', 'desktop_app', 'main.py')],
     pathex=[project_dir],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=[
         'requests',

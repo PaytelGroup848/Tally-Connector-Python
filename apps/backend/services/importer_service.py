@@ -1,7 +1,7 @@
 
 
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Optional
 
 from apps.backend.adapters.tally.tally_importer import TallyImporter
 from shared.connection_config import resolve_active_tally_port

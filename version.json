@@ -1,11 +1,11 @@
 {
-  "version": "1.0.6",
-  "latestVersion": "1.0.6",
-  "latest_version": "1.0.6",
-  "minVersion": "1.0.6",
-  "releaseNotes": "CtrlBooks Release v1.0.6 - Streaming low-memory XML parsing & sync working-set trimming, pure cloud DB-free connector architecture, and compact non-intrusive toast notifications.",
-  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.6.exe",
-  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.6.exe",
-  "sha256": "37c94311c05c153599d128e05d9517c029188734b82d6d308df760cd978446d5",
+  "version": "1.0.7",
+  "latestVersion": "1.0.7",
+  "latest_version": "1.0.7",
+  "minVersion": "1.0.7",
+  "releaseNotes": "CtrlBooks Release v1.0.7 - Windows Server compatibility build (Python 3.11 + Qt 6.8 LTS), bundled MSVC runtime DLLs, and frozen DLL search path hardening.",
+  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.7.exe",
+  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.7.exe",
+  "sha256": "d5f5e39ffd48917111cabb843191889da24a3bc340bd1ba1e8e239a5e2031cee",
   "mandatory": false
 }
