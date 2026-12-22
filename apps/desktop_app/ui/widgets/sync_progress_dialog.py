@@ -342,7 +342,14 @@ class SyncProgressDialog(QDialog):
         """)
         self.status_lbl.setText(f"Notice: {err_msg}")
         self.status_lbl.setStyleSheet("font-size: 13px; font-weight: 600; color: #DC2626;")
-        self.hint_lbl.setText("Check your Tally Prime connection or network and try again.")
+        err_low = str(err_msg or "").lower()
+        if "413" in err_low or "too large" in err_low:
+            hint_text = "The Cloud server rejected this batch because its payload exceeded the upload size limit (HTTP 413)."
+        elif any(k in err_low for k in ("cloud", "http ", "subscription", "different email", "unauthorized", "token")):
+            hint_text = "Cloud upload failed. See the error notice above or logs/app.log for server details."
+        else:
+            hint_text = "Check your Tally Prime connection or network and try again."
+        self.hint_lbl.setText(hint_text)
         self.action_btn.setText("Close")
         self.action_btn.setStyleSheet("""
             QPushButton {

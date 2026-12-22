@@ -45,7 +45,7 @@ def error_response(
     details: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """Helper to return standardized error dictionary."""
-    err_obj = {"code": code, "message": message}
+    err_obj: Dict[str, Any] = {"code": code, "message": message}
     if details:
         err_obj["details"] = details
     return {

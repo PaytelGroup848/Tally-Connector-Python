@@ -444,7 +444,12 @@ class RemoteCommandWorker(QThread):
                             if it_amt is not None:
                                 try:
                                     val = _safe_float(it_amt)
-                                    if disc > 0 and not it.get("taxInclusive"):
+                                    raw_qty = it.get("quantity") if it.get("quantity") is not None else it.get("qty")
+                                    raw_rate = it.get("rate") if it.get("rate") is not None else it.get("price")
+                                    q = _safe_float(raw_qty, 0.0)
+                                    r = _safe_float(raw_rate, 0.0)
+                                    # Only apply discount if it_amt still equals undiscounted gross (q * r); avoid double-discounting Web net amounts
+                                    if disc > 0 and not it.get("taxInclusive") and q > 0 and r > 0 and abs(val - round(q * r, 2)) <= 0.05:
                                         val = val - (val * disc / 100.0)
                                     calc_total += val
                                     continue

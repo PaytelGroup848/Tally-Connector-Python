@@ -170,7 +170,7 @@ def upsert_company_config(
             company_name=company_name,
         )
         all_cps = get_all_local_checkpoints()
-        cp = get_local_checkpoint(company_name) or {}
+        cp: Dict[str, Any] = dict(get_local_checkpoint(company_name) or {})
         if company_guid:
             cp["company_guid"] = company_guid
         if financial_year_from:
@@ -194,7 +194,7 @@ def set_company_sync_enabled(source_type: str, company_name: str, is_enabled: bo
     now_iso = datetime.now(timezone.utc).isoformat()
     with _CHECKPOINT_LOCK:
         all_cps = get_all_local_checkpoints()
-        cp = dict(get_local_checkpoint(company_name) or {"company_name": company_name})
+        cp: Dict[str, Any] = dict(get_local_checkpoint(company_name) or {"company_name": company_name})
         cp["source_type"] = source_type.upper()
         cp["is_sync_enabled"] = bool(is_enabled)
         cp["updated_at"] = now_iso

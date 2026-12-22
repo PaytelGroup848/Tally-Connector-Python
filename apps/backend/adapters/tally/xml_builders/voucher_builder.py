@@ -787,6 +787,257 @@ def _balance_double_entry_accounting(
         else:
             logger.warning(f"Significant accounting imbalance of {diff:.2f} detected in voucher #{voucher_data.get('voucher_number')}")
 
+def _build_physical_stock_voucher_xml(
+    voucher_data: dict[str, Any],
+    company_name: str,
+    company_tag: str,
+    voucher_type: str,
+    tally_date: str,
+    voucher_number: str,
+    reference: str,
+    narration: str,
+) -> str:
+    """Build XML envelope for a Physical Stock voucher."""
+    ps_items = _extract_items_list(voucher_data)
+    ps_entries_xml = []
+    for item in ps_items:
+        i_name = _extract_item_name(item)
+        if not i_name:
+            continue
+        i_qty = _parse_float(
+            item.get("quantity") if item.get("quantity") is not None
+            else item.get("qty", item.get("actualQty", item.get("billedQty", 1.0))),
+            1.0,
+        )
+        if i_qty <= 0:
+            i_qty = 1.0
+        master_unit = _lookup_item_master_unit(company_name, i_name)
+        i_unit = master_unit or _clean_str(item.get("units") or item.get("unit") or item.get("uom")) or "Pcs"
+        qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
+        godown = _clean_str(item.get("godown") or item.get("godown_name") or voucher_data.get("godown") or voucher_data.get("godown_name")) or "Main Location"
+        batch = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batch_no")) or "Primary Batch"
+        desc_tag = _build_user_description_xml(item, i_name)
+
+        ps_entries_xml.append(f""" <INVENTORYENTRIES.LIST>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
+                    <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                    <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
+                    <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
+                    <BATCHALLOCATIONS.LIST>
+                        <GODOWNNAME>{escape_xml(godown)}</GODOWNNAME>
+                        <BATCHNAME>{escape_xml(batch)}</BATCHNAME>
+                        <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
+                        <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
+                    </BATCHALLOCATIONS.LIST>
+                </INVENTORYENTRIES.LIST>""")
+
+    inventory_block = ("\n" + "\n".join(ps_entries_xml)) if ps_entries_xml else ""
+    return f"""<ENVELOPE>
+    <HEADER>
+        <TALLYREQUEST>Import Data</TALLYREQUEST>
+    </HEADER>
+    <BODY>
+        <IMPORTDATA>
+            <REQUESTDESC>
+                <REPORTNAME>Vouchers</REPORTNAME>
+                <STATICVARIABLES>
+                    {company_tag}
+                </STATICVARIABLES>
+            </REQUESTDESC>
+            <REQUESTDATA>
+                <TALLYMESSAGE xmlns:UDF="TallyUDF">
+                    <VOUCHER ACTION="Create" VCHTYPE="{voucher_type}">
+                        <DATE>{tally_date}</DATE>
+                        <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
+                        <VOUCHERTYPENAME>{voucher_type}</VOUCHERTYPENAME>
+                        <VOUCHERNUMBER>{voucher_number}</VOUCHERNUMBER>
+                        <REFERENCE>{reference}</REFERENCE>
+                        <NARRATION>{narration}</NARRATION>{inventory_block}
+                    </VOUCHER>
+                </TALLYMESSAGE>
+            </REQUESTDATA>
+        </IMPORTDATA>
+    </BODY>
+</ENVELOPE>"""
+
+
+def _build_stock_journal_voucher_xml(
+    voucher_data: dict[str, Any],
+    company_name: str,
+    company_tag: str,
+    voucher_type: str,
+    tally_date: str,
+    voucher_number: str,
+    reference: str,
+    narration: str,
+) -> str:
+    """Build XML envelope for a Stock Journal voucher."""
+    raw_items_dict: dict[str, Any] = {}
+    raw_items_val = voucher_data.get("items")
+    if isinstance(raw_items_val, dict):
+        raw_items_dict = dict(raw_items_val)
+
+    out_items_raw = list(
+        voucher_data.get("source_items")
+        or voucher_data.get("sourceItems")
+        or voucher_data.get("consumption_items")
+        or voucher_data.get("consumptionItems")
+        or voucher_data.get("items_out")
+        or voucher_data.get("itemsOut")
+        or voucher_data.get("outward_items")
+        or voucher_data.get("outwardItems")
+        or raw_items_dict.get("source")
+        or raw_items_dict.get("consumption")
+        or raw_items_dict.get("items_out")
+        or raw_items_dict.get("itemsOut")
+        or raw_items_dict.get("outward")
+        or []
+    )
+    in_items_raw = list(
+        voucher_data.get("destination_items")
+        or voucher_data.get("destinationItems")
+        or voucher_data.get("production_items")
+        or voucher_data.get("productionItems")
+        or voucher_data.get("items_in")
+        or voucher_data.get("itemsIn")
+        or voucher_data.get("inward_items")
+        or voucher_data.get("inwardItems")
+        or raw_items_dict.get("destination")
+        or raw_items_dict.get("production")
+        or raw_items_dict.get("items_in")
+        or raw_items_dict.get("itemsIn")
+        or raw_items_dict.get("inward")
+        or []
+    )
+    gen_items = _extract_items_list(voucher_data)
+
+    if not out_items_raw and not in_items_raw:
+        for it in gen_items:
+            itype = str(it.get("type", "") or it.get("item_type", "") or it.get("itemType", "")).lower()
+            if itype in ("source", "consumption", "out", "outward", "issue"):
+                out_items_raw.append(it)
+            elif itype in ("destination", "production", "in", "inward", "receipt"):
+                in_items_raw.append(it)
+
+        if not out_items_raw and not in_items_raw:
+            out_items_raw = list(gen_items)
+            in_items_raw = list(gen_items)
+
+    src_godown_default = _clean_str(
+        voucher_data.get("source_godown")
+        or voucher_data.get("sourceGodown")
+        or voucher_data.get("from_godown")
+        or voucher_data.get("fromGodown")
+        or voucher_data.get("godown")
+    ) or "Main Location"
+    dest_godown_default = _clean_str(
+        voucher_data.get("destination_godown")
+        or voucher_data.get("destinationGodown")
+        or voucher_data.get("to_godown")
+        or voucher_data.get("toGodown")
+        or voucher_data.get("dest_godown")
+        or voucher_data.get("destGodown")
+        or voucher_data.get("godown")
+    ) or "Main Location"
+
+    sj_entries_xml = []
+
+    for item in out_items_raw:
+        i_name = _extract_item_name(item)
+        if not i_name:
+            continue
+        i_qty = _parse_float(item.get("quantity") if item.get("quantity") is not None else item.get("qty", 1.0), 1.0)
+        if i_qty <= 0:
+            i_qty = 1.0
+        master_unit = _lookup_item_master_unit(company_name, i_name)
+        i_unit = master_unit or _clean_str(item.get("units") or item.get("unit") or item.get("uom")) or "Pcs"
+        qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
+        i_rate = _parse_float(item.get("rate") if item.get("rate") is not None else item.get("price", 0.0), 0.0)
+        amt = abs(round(_parse_float(item.get("amount") or item.get("total"), i_qty * i_rate), 2))
+        rate_str = f"{i_rate:.2f}/{i_unit}" if i_unit else f"{i_rate:.2f}"
+        g_name = _clean_str(item.get("source_godown") or item.get("sourceGodown") or item.get("godown") or item.get("godownName") or item.get("godown_name") or src_godown_default) or "Main Location"
+        b_name = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batchName") or item.get("batch_no") or item.get("batchNo")) or "Primary Batch"
+        desc_tag = _build_user_description_xml(item, i_name)
+
+        sj_entries_xml.append(f"""<INVENTORYENTRIESOUT.LIST>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
+                    <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                    <RATE>{escape_xml(rate_str)}</RATE>
+                    <AMOUNT>{amt:.2f}</AMOUNT>
+                    <ACTUALQTY>-{escape_xml(qty_str)}</ACTUALQTY>
+                    <BILLEDQTY>-{escape_xml(qty_str)}</BILLEDQTY>
+                    <BATCHALLOCATIONS.LIST>
+                        <GODOWNNAME>{escape_xml(g_name)}</GODOWNNAME>
+                        <BATCHNAME>{escape_xml(b_name)}</BATCHNAME>
+                        <AMOUNT>{amt:.2f}</AMOUNT>
+                        <ACTUALQTY>-{escape_xml(qty_str)}</ACTUALQTY>
+                        <BILLEDQTY>-{escape_xml(qty_str)}</BILLEDQTY>
+                    </BATCHALLOCATIONS.LIST>
+                </INVENTORYENTRIESOUT.LIST>""")
+
+    for item in in_items_raw:
+        i_name = _extract_item_name(item)
+        if not i_name:
+            continue
+        i_qty = _parse_float(item.get("quantity") if item.get("quantity") is not None else item.get("qty", 1.0), 1.0)
+        if i_qty <= 0:
+            i_qty = 1.0
+        master_unit = _lookup_item_master_unit(company_name, i_name)
+        i_unit = master_unit or _clean_str(item.get("units") or item.get("unit") or item.get("uom")) or "Pcs"
+        qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
+        i_rate = _parse_float(item.get("rate") if item.get("rate") is not None else item.get("price", 0.0), 0.0)
+        amt = abs(round(_parse_float(item.get("amount") or item.get("total"), i_qty * i_rate), 2))
+        rate_str = f"{i_rate:.2f}/{i_unit}" if i_unit else f"{i_rate:.2f}"
+        g_name = _clean_str(item.get("destination_godown") or item.get("destinationGodown") or item.get("godown") or item.get("godownName") or item.get("godown_name") or dest_godown_default) or "Main Location"
+        b_name = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batchName") or item.get("batch_no") or item.get("batchNo")) or "Primary Batch"
+        desc_tag = _build_user_description_xml(item, i_name)
+
+        sj_entries_xml.append(f"""<INVENTORYENTRIESIN.LIST>
+                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
+                    <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                    <RATE>{escape_xml(rate_str)}</RATE>
+                    <AMOUNT>-{amt:.2f}</AMOUNT>
+                    <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
+                    <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
+                    <BATCHALLOCATIONS.LIST>
+                        <GODOWNNAME>{escape_xml(g_name)}</GODOWNNAME>
+                        <BATCHNAME>{escape_xml(b_name)}</BATCHNAME>
+                        <AMOUNT>-{amt:.2f}</AMOUNT>
+                        <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
+                        <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
+                    </BATCHALLOCATIONS.LIST>
+                </INVENTORYENTRIESIN.LIST>""")
+
+    inventory_block = ("\n" + "\n".join(sj_entries_xml)) if sj_entries_xml else ""
+    return f"""<ENVELOPE>
+    <HEADER>
+        <TALLYREQUEST>Import Data</TALLYREQUEST>
+    </HEADER>
+    <BODY>
+        <IMPORTDATA>
+            <REQUESTDESC>
+                <REPORTNAME>Vouchers</REPORTNAME>
+                <STATICVARIABLES>
+                    {company_tag}
+                </STATICVARIABLES>
+            </REQUESTDESC>
+            <REQUESTDATA>
+                <TALLYMESSAGE xmlns:UDF="TallyUDF">
+                    <VOUCHER ACTION="Create" VCHTYPE="{voucher_type}">
+                        <DATE>{tally_date}</DATE>
+                        <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
+                        <VOUCHERTYPENAME>{voucher_type}</VOUCHERTYPENAME>
+                        <VOUCHERNUMBER>{voucher_number}</VOUCHERNUMBER>
+                        <REFERENCE>{reference}</REFERENCE>
+                        <NARRATION>{narration}</NARRATION>{inventory_block}
+                    </VOUCHER>
+                </TALLYMESSAGE>
+            </REQUESTDATA>
+        </IMPORTDATA>
+    </BODY>
+</ENVELOPE>"""
+
+
 def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
     """
     Constructs a valid Tally XML Import envelope with ACTION="Create" to insert a VOUCHER
@@ -1030,233 +1281,28 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
     is_physical_stock = "physical stock" in v_type_lower
 
     if is_physical_stock:
-        ps_items = _extract_items_list(voucher_data)
-        ps_entries_xml = []
-        for item in ps_items:
-            i_name = _extract_item_name(item)
-            if not i_name:
-                continue
-            i_qty = _parse_float(
-                item.get("quantity") if item.get("quantity") is not None
-                else item.get("qty", item.get("actualQty", item.get("billedQty", 1.0))),
-                1.0,
-            )
-            if i_qty <= 0:
-                i_qty = 1.0
-            master_unit = _lookup_item_master_unit(company_name, i_name)
-            i_unit = master_unit or _clean_str(item.get("units") or item.get("unit") or item.get("uom")) or "Pcs"
-            qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
-            godown = _clean_str(item.get("godown") or item.get("godown_name") or voucher_data.get("godown") or voucher_data.get("godown_name")) or "Main Location"
-            batch = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batch_no")) or "Primary Batch"
-            desc_tag = _build_user_description_xml(item, i_name)
-
-            ps_entries_xml.append(f""" <INVENTORYENTRIES.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
-                    <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
-                    <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
-                    <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
-                    <BATCHALLOCATIONS.LIST>
-                        <GODOWNNAME>{escape_xml(godown)}</GODOWNNAME>
-                        <BATCHNAME>{escape_xml(batch)}</BATCHNAME>
-                        <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
-                        <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
-                    </BATCHALLOCATIONS.LIST>
-                </INVENTORYENTRIES.LIST>""")
-
-        inventory_block = ("\n" + "\n".join(ps_entries_xml)) if ps_entries_xml else ""
-        return f"""<ENVELOPE>
-    <HEADER>
-        <TALLYREQUEST>Import Data</TALLYREQUEST>
-    </HEADER>
-    <BODY>
-        <IMPORTDATA>
-            <REQUESTDESC>
-                <REPORTNAME>Vouchers</REPORTNAME>
-                <STATICVARIABLES>
-                    {company_tag}
-                </STATICVARIABLES>
-            </REQUESTDESC>
-            <REQUESTDATA>
-                <TALLYMESSAGE xmlns:UDF="TallyUDF">
-                    <VOUCHER ACTION="Create" VCHTYPE="{voucher_type}">
-                        <DATE>{tally_date}</DATE>
-                        <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
-                        <VOUCHERTYPENAME>{voucher_type}</VOUCHERTYPENAME>
-                        <VOUCHERNUMBER>{voucher_number}</VOUCHERNUMBER>
-                        <REFERENCE>{reference}</REFERENCE>
-                        <NARRATION>{narration}</NARRATION>{inventory_block}
-                    </VOUCHER>
-                </TALLYMESSAGE>
-            </REQUESTDATA>
-        </IMPORTDATA>
-    </BODY>
-</ENVELOPE>"""
+        return _build_physical_stock_voucher_xml(
+            voucher_data,
+            company_name,
+            company_tag,
+            voucher_type,
+            tally_date,
+            voucher_number,
+            reference,
+            narration,
+        )
 
     if is_stock_journal:
-        raw_items_dict: dict[str, Any] = {}
-        raw_items_val = voucher_data.get("items")
-        if isinstance(raw_items_val, dict):
-            raw_items_dict = dict(raw_items_val)
-
-        out_items_raw = list(
-            voucher_data.get("source_items")
-            or voucher_data.get("sourceItems")
-            or voucher_data.get("consumption_items")
-            or voucher_data.get("consumptionItems")
-            or voucher_data.get("items_out")
-            or voucher_data.get("itemsOut")
-            or voucher_data.get("outward_items")
-            or voucher_data.get("outwardItems")
-            or raw_items_dict.get("source")
-            or raw_items_dict.get("consumption")
-            or raw_items_dict.get("items_out")
-            or raw_items_dict.get("itemsOut")
-            or raw_items_dict.get("outward")
-            or []
+        return _build_stock_journal_voucher_xml(
+            voucher_data,
+            company_name,
+            company_tag,
+            voucher_type,
+            tally_date,
+            voucher_number,
+            reference,
+            narration,
         )
-        in_items_raw = list(
-            voucher_data.get("destination_items")
-            or voucher_data.get("destinationItems")
-            or voucher_data.get("production_items")
-            or voucher_data.get("productionItems")
-            or voucher_data.get("items_in")
-            or voucher_data.get("itemsIn")
-            or voucher_data.get("inward_items")
-            or voucher_data.get("inwardItems")
-            or raw_items_dict.get("destination")
-            or raw_items_dict.get("production")
-            or raw_items_dict.get("items_in")
-            or raw_items_dict.get("itemsIn")
-            or raw_items_dict.get("inward")
-            or []
-        )
-        gen_items = _extract_items_list(voucher_data)
-
-        if not out_items_raw and not in_items_raw:
-            for it in gen_items:
-                itype = str(it.get("type", "") or it.get("item_type", "") or it.get("itemType", "")).lower()
-                if itype in ("source", "consumption", "out", "outward", "issue"):
-                    out_items_raw.append(it)
-                elif itype in ("destination", "production", "in", "inward", "receipt"):
-                    in_items_raw.append(it)
-
-            if not out_items_raw and not in_items_raw:
-                out_items_raw = list(gen_items)
-                in_items_raw = list(gen_items)
-
-        src_godown_default = _clean_str(
-            voucher_data.get("source_godown")
-            or voucher_data.get("sourceGodown")
-            or voucher_data.get("from_godown")
-            or voucher_data.get("fromGodown")
-            or voucher_data.get("godown")
-        ) or "Main Location"
-        dest_godown_default = _clean_str(
-            voucher_data.get("destination_godown")
-            or voucher_data.get("destinationGodown")
-            or voucher_data.get("to_godown")
-            or voucher_data.get("toGodown")
-            or voucher_data.get("dest_godown")
-            or voucher_data.get("destGodown")
-            or voucher_data.get("godown")
-        ) or "Main Location"
-
-        sj_entries_xml = []
-
-        for item in out_items_raw:
-            i_name = _extract_item_name(item)
-            if not i_name:
-                continue
-            i_qty = _parse_float(item.get("quantity") if item.get("quantity") is not None else item.get("qty", 1.0), 1.0)
-            if i_qty <= 0:
-                i_qty = 1.0
-            master_unit = _lookup_item_master_unit(company_name, i_name)
-            i_unit = master_unit or _clean_str(item.get("units") or item.get("unit") or item.get("uom")) or "Pcs"
-            qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
-            i_rate = _parse_float(item.get("rate") if item.get("rate") is not None else item.get("price", 0.0), 0.0)
-            amt = abs(round(_parse_float(item.get("amount") or item.get("total"), i_qty * i_rate), 2))
-            rate_str = f"{i_rate:.2f}/{i_unit}" if i_unit else f"{i_rate:.2f}"
-            g_name = _clean_str(item.get("source_godown") or item.get("sourceGodown") or item.get("godown") or item.get("godownName") or item.get("godown_name") or src_godown_default) or "Main Location"
-            b_name = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batchName") or item.get("batch_no") or item.get("batchNo")) or "Primary Batch"
-            desc_tag = _build_user_description_xml(item, i_name)
-
-            sj_entries_xml.append(f"""<INVENTORYENTRIESOUT.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
-                    <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
-                    <RATE>{escape_xml(rate_str)}</RATE>
-                    <AMOUNT>{amt:.2f}</AMOUNT>
-                    <ACTUALQTY>-{escape_xml(qty_str)}</ACTUALQTY>
-                    <BILLEDQTY>-{escape_xml(qty_str)}</BILLEDQTY>
-                    <BATCHALLOCATIONS.LIST>
-                        <GODOWNNAME>{escape_xml(g_name)}</GODOWNNAME>
-                        <BATCHNAME>{escape_xml(b_name)}</BATCHNAME>
-                        <AMOUNT>{amt:.2f}</AMOUNT>
-                        <ACTUALQTY>-{escape_xml(qty_str)}</ACTUALQTY>
-                        <BILLEDQTY>-{escape_xml(qty_str)}</BILLEDQTY>
-                    </BATCHALLOCATIONS.LIST>
-                </INVENTORYENTRIESOUT.LIST>""")
-
-        for item in in_items_raw:
-            i_name = _extract_item_name(item)
-            if not i_name:
-                continue
-            i_qty = _parse_float(item.get("quantity") if item.get("quantity") is not None else item.get("qty", 1.0), 1.0)
-            if i_qty <= 0:
-                i_qty = 1.0
-            master_unit = _lookup_item_master_unit(company_name, i_name)
-            i_unit = master_unit or _clean_str(item.get("units") or item.get("unit") or item.get("uom")) or "Pcs"
-            qty_str = f"{int(i_qty)} {i_unit}" if float(i_qty).is_integer() else f"{i_qty:.3f}".rstrip("0").rstrip(".") + f" {i_unit}"
-            i_rate = _parse_float(item.get("rate") if item.get("rate") is not None else item.get("price", 0.0), 0.0)
-            amt = abs(round(_parse_float(item.get("amount") or item.get("total"), i_qty * i_rate), 2))
-            rate_str = f"{i_rate:.2f}/{i_unit}" if i_unit else f"{i_rate:.2f}"
-            g_name = _clean_str(item.get("destination_godown") or item.get("destinationGodown") or item.get("godown") or item.get("godownName") or item.get("godown_name") or dest_godown_default) or "Main Location"
-            b_name = _clean_str(item.get("batch") or item.get("batch_name") or item.get("batchName") or item.get("batch_no") or item.get("batchNo")) or "Primary Batch"
-            desc_tag = _build_user_description_xml(item, i_name)
-
-            sj_entries_xml.append(f"""<INVENTORYENTRIESIN.LIST>
-                    <STOCKITEMNAME>{escape_xml(i_name)}</STOCKITEMNAME>{desc_tag}
-                    <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
-                    <RATE>{escape_xml(rate_str)}</RATE>
-                    <AMOUNT>-{amt:.2f}</AMOUNT>
-                    <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
-                    <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
-                    <BATCHALLOCATIONS.LIST>
-                        <GODOWNNAME>{escape_xml(g_name)}</GODOWNNAME>
-                        <BATCHNAME>{escape_xml(b_name)}</BATCHNAME>
-                        <AMOUNT>-{amt:.2f}</AMOUNT>
-                        <ACTUALQTY>{escape_xml(qty_str)}</ACTUALQTY>
-                        <BILLEDQTY>{escape_xml(qty_str)}</BILLEDQTY>
-                    </BATCHALLOCATIONS.LIST>
-                </INVENTORYENTRIESIN.LIST>""")
-
-        inventory_block = ("\n" + "\n".join(sj_entries_xml)) if sj_entries_xml else ""
-        return f"""<ENVELOPE>
-    <HEADER>
-        <TALLYREQUEST>Import Data</TALLYREQUEST>
-    </HEADER>
-    <BODY>
-        <IMPORTDATA>
-            <REQUESTDESC>
-                <REPORTNAME>Vouchers</REPORTNAME>
-                <STATICVARIABLES>
-                    {company_tag}
-                </STATICVARIABLES>
-            </REQUESTDESC>
-            <REQUESTDATA>
-                <TALLYMESSAGE xmlns:UDF="TallyUDF">
-                    <VOUCHER ACTION="Create" VCHTYPE="{voucher_type}">
-                        <DATE>{tally_date}</DATE>
-                        <EFFECTIVEDATE>{tally_date}</EFFECTIVEDATE>
-                        <VOUCHERTYPENAME>{voucher_type}</VOUCHERTYPENAME>
-                        <VOUCHERNUMBER>{voucher_number}</VOUCHERNUMBER>
-                        <REFERENCE>{reference}</REFERENCE>
-                        <NARRATION>{narration}</NARRATION>{inventory_block}
-                    </VOUCHER>
-                </TALLYMESSAGE>
-            </REQUESTDATA>
-        </IMPORTDATA>
-    </BODY>
-</ENVELOPE>"""
 
     sales_ledger = escape_xml(
         _clean_str(
@@ -1355,7 +1401,24 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 0.0,
             )
 
+            has_tax_context = bool(
+                voucher_data.get("taxes")
+                if isinstance(voucher_data.get("taxes"), list)
+                else _parse_float(voucher_data.get("taxes"), 0.0) > 0
+            ) or any(
+                isinstance(ld, dict) and str(ld.get("category") or "").strip().lower() in ("gst", "tax", "duties", "duties_and_taxes", "gst_tax")
+                for ld in (voucher_data.get("ledgers") or voucher_data.get("gstLedgers") or [])
+            ) or _parse_float(item.get("taxAmount") or item.get("tax_amount"), 0.0) > 0
+
+            is_tax_inclusive = (
+                item.get("taxInclusive") is True
+                or str(item.get("taxMode") or "").strip().lower() in ("included", "inclusive")
+            )
+            taxable_explicit = item.get("taxableValue") if item.get("taxableValue") is not None else item.get("taxable_value")
+
             explicit_amt = item.get("amount") or item.get("net_amount") or item.get("netAmount") or item.get("total")
+            if is_tax_inclusive and has_tax_context and taxable_explicit is not None:
+                explicit_amt = taxable_explicit
             if explicit_amt is not None:
                 net_amt = round(_parse_float(explicit_amt, 0.0), 2)
                 if i_rate == 0.0 and i_qty > 0 and net_amt > 0:
@@ -1503,8 +1566,61 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
     raw_grand_total_check = _parse_float(voucher_data.get("grandTotal") or voucher_data.get("grand_total"), 0.0)
     other_sum_preview = round(sum(o["amount"] for o in other_ledger_entries), 2)
 
-    # If no explicit GST entries were passed, auto-generate tax entries based on gst_rate and inter_state detection
-    if not tax_entries and gst_rate > 0 and base_val > 0:
+    has_taxes_key = "taxes" in voucher_data
+    has_explicit_zero_taxes = (
+        (has_taxes_key and isinstance(raw_numeric_taxes, (int, float)) and float(raw_numeric_taxes) <= 0.0)
+        or (has_taxes_key and raw_numeric_taxes is None)
+        or (has_taxes_key and isinstance(raw_numeric_taxes, list) and len(raw_numeric_taxes) == 0)
+    )
+    item_tax_vals = [
+        it.get("taxAmount") if it.get("taxAmount") is not None else it.get("tax_amount")
+        for it in items
+        if isinstance(it, dict) and (it.get("taxAmount") is not None or it.get("tax_amount") is not None)
+    ]
+    has_explicit_zero_item_taxes = bool(item_tax_vals) and all(_parse_float(v, 0.0) <= 0.0 for v in item_tax_vals)
+    grand_total_matches_pre_tax = (
+        raw_grand_total_check > 0
+        and base_val > 0
+        and abs(raw_grand_total_check - (base_val + other_sum_preview)) <= 1.00
+    )
+    gst_explicitly_disabled = (
+        has_explicit_zero_taxes
+        or has_explicit_zero_item_taxes
+        or grand_total_matches_pre_tax
+        or str(voucher_data.get("gstType") or voucher_data.get("gst_type") or "").strip().upper() in ("NONE", "NO_GST", "NOGST", "EXEMPT", "NIL")
+        or str(voucher_data.get("taxMode") or voucher_data.get("tax_mode") or "").strip().lower() in ("none", "no_tax", "exempt")
+    )
+
+    # Prefer Web-computed numeric `taxes` when provided; never auto-invent GST from catalog gstRate
+    # if the Web payload explicitly indicates zero tax / pre-tax grandTotal.
+    if (
+        not tax_entries
+        and isinstance(raw_numeric_taxes, (int, float))
+        and float(raw_numeric_taxes) > 0
+        and base_val > 0
+        and (raw_grand_total_check <= 0 or abs(raw_grand_total_check - (base_val + float(raw_numeric_taxes) + other_sum_preview)) <= 1.00)
+    ):
+        num_tax = round(float(raw_numeric_taxes), 2)
+        if is_inter_state:
+            sum_igst = sum(_parse_float(it.get("igstAmount") or it.get("igst_amount"), 0.0) for it in items if isinstance(it, dict))
+            igst_amt = round(sum_igst, 2) if sum_igst > 0 else num_tax
+            tax_name = f"IGST {gst_rate:g}%" if gst_rate > 0 else "IGST"
+            tax_entries.append({"name": tax_name, "amount": igst_amt, "effect": "add", "category": "gst"})
+        else:
+            half_rate = gst_rate / 2.0
+            sum_cgst = sum(_parse_float(it.get("cgstAmount") or it.get("cgst_amount"), 0.0) for it in items if isinstance(it, dict))
+            sum_sgst = sum(_parse_float(it.get("sgstAmount") or it.get("sgst_amount"), 0.0) for it in items if isinstance(it, dict))
+            if sum_cgst > 0 and sum_sgst > 0:
+                half_tax = round(sum_cgst, 2)
+                sgst_tax = round(sum_sgst, 2)
+            else:
+                half_tax = round(num_tax / 2.0, 2)
+                sgst_tax = round(num_tax - half_tax, 2)
+            cgst_name = f"CGST {half_rate:g}%" if gst_rate > 0 else "CGST"
+            sgst_name = f"SGST {half_rate:g}%" if gst_rate > 0 else "SGST"
+            tax_entries.append({"name": cgst_name, "amount": half_tax, "effect": "add", "category": "gst"})
+            tax_entries.append({"name": sgst_name, "amount": sgst_tax, "effect": "add", "category": "gst"})
+    elif not tax_entries and not gst_explicitly_disabled and gst_rate > 0 and base_val > 0:
         total_tax = round(base_val * (gst_rate / 100.0), 2)
         if is_inter_state:
             sum_igst = sum(_parse_float(it.get("igstAmount") or it.get("igst_amount"), 0.0) for it in items if isinstance(it, dict))
@@ -1522,22 +1638,6 @@ def build_voucher_import_xml(voucher_data: dict[str, Any]) -> str:
                 sgst_tax = round(total_tax - half_tax, 2)
             tax_entries.append({"name": f"CGST {half_rate:g}%" if f"{half_rate:g}" not in "0" else "CGST", "amount": half_tax, "effect": "add", "category": "gst"})
             tax_entries.append({"name": f"SGST {half_rate:g}%" if f"{half_rate:g}" not in "0" else "SGST", "amount": sgst_tax, "effect": "add", "category": "gst"})
-    elif (
-        not tax_entries
-        and isinstance(raw_numeric_taxes, (int, float))
-        and float(raw_numeric_taxes) > 0
-        and raw_grand_total_check > 0
-        and base_val > 0
-        and abs(raw_grand_total_check - (base_val + float(raw_numeric_taxes) + other_sum_preview)) <= 1.00
-    ):
-        num_tax = round(float(raw_numeric_taxes), 2)
-        if is_inter_state:
-            tax_entries.append({"name": "IGST", "amount": num_tax, "effect": "add", "category": "gst"})
-        else:
-            half_tax = round(num_tax / 2.0, 2)
-            sgst_tax = round(num_tax - half_tax, 2)
-            tax_entries.append({"name": "CGST", "amount": half_tax, "effect": "add", "category": "gst"})
-            tax_entries.append({"name": "SGST", "amount": sgst_tax, "effect": "add", "category": "gst"})
     elif tax_entries:
         # Check if explicit GST entries contained generic "GST" or mismatched heads
         has_generic = any(t["name"].lower() in ("gst", "tax", "output gst", "input gst") or bool(re.match(r"^gst\s*\d+", t["name"].lower())) for t in tax_entries)

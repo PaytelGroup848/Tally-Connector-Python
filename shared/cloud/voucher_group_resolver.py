@@ -108,7 +108,8 @@ def resolve_voucher_group(
     if not isinstance(voucher, dict):
         return "Sales Accounts"
 
-    raw_dict = voucher.get("raw") if isinstance(voucher.get("raw"), dict) else {}
+    raw_val = voucher.get("raw")
+    raw_dict: Dict[str, Any] = raw_val if isinstance(raw_val, dict) else {}
 
     # Step 1: Check lines / ledgerEntries
     lines = voucher.get("lines") or voucher.get("ledgerEntries")

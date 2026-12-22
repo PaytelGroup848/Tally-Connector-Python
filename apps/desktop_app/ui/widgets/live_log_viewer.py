@@ -123,7 +123,7 @@ class LiveLogViewerWidget(QWidget):
         self.log_display.appendHtml(formatted_html)
 
         if self.auto_scroll_chk.isChecked():
-            self.log_display.moveCursor(QTextCursor.End)
+            self.log_display.moveCursor(QTextCursor.MoveOperation.End)
 
     def clear_logs(self):
         self.log_display.clear()

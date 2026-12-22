@@ -94,6 +94,8 @@ def test_05_voucher_syncer_uses_saved_dates_in_xml(monkeypatch):
     fake_client = MagicMock()
     def fake_send(host, port, xml_text, timeout=300.0):
         captured_xmls.append(xml_text)
+        if "MaxVchRep" in xml_text:
+            return True, 200, "<ENVELOPE><MAXVCH><MAXALTERID>50</MAXALTERID></MAXVCH></ENVELOPE>", None
         return True, 200, "<ENVELOPE></ENVELOPE>", None
     fake_client.send_xml_request = fake_send
 
@@ -103,11 +105,16 @@ def test_05_voucher_syncer_uses_saved_dates_in_xml(monkeypatch):
 
     sync_vouchers(fake_worker, comp, 9000, "2026-10-29T00:00:00Z", None, None)
 
-    assert len(captured_xmls) > 0
-    first_xml = captured_xmls[0]
-    # Must contain the user's selected date range in Tally YYYYMMDD format
-    assert '<SVFROMDATE TYPE="Date">20240401</SVFROMDATE>' in first_xml
-    assert '<SVTODATE TYPE="Date">20250331</SVTODATE>' in first_xml
+    assert len(captured_xmls) > 1
+    assert "MaxVchRep" in captured_xmls[0]
+    window_xmls = [x for x in captured_xmls if "CustomCollection" in x]
+    assert len(window_xmls) > 0
+    # Window header scans must remain strictly within the user's saved FY 2024-2025 bounds
+    for wx in window_xmls:
+        assert '<SVFROMDATE TYPE="Date">2024' in wx or '<SVFROMDATE TYPE="Date">2025' in wx
+        assert '<SVTODATE TYPE="Date">2024' in wx or '<SVTODATE TYPE="Date">2025' in wx
+    assert '<SVFROMDATE TYPE="Date">20240401</SVFROMDATE>' in window_xmls[0]
+    assert '<SVTODATE TYPE="Date">20250331</SVTODATE>' in window_xmls[-1]
 
 
 def test_06_checkpoint_update_preserves_date_range():
@@ -194,7 +201,13 @@ def test_07_sync_vouchers_drops_out_of_range_vouchers(monkeypatch):
     </ENVELOPE>"""
 
     fake_client = MagicMock()
-    fake_client.send_xml_request = MagicMock(return_value=(True, 200, fake_tally_xml, None))
+    def _fake_range_send(host, port, xml_text, timeout=300.0):
+        if "MaxVchRep" in xml_text:
+            return True, 200, "<ENVELOPE><MAXVCH><MAXALTERID>300</MAXALTERID></MAXVCH></ENVELOPE>", None
+        if "<SVFROMDATE TYPE=\"Date\">202408" in xml_text:
+            return True, 200, fake_tally_xml, None
+        return True, 200, "<ENVELOPE><BODY><DATA><COLLECTION></COLLECTION></DATA></BODY></ENVELOPE>", None
+    fake_client.send_xml_request = MagicMock(side_effect=_fake_range_send)
 
     fake_worker = MagicMock()
     fake_worker.tally_client = fake_client
@@ -208,7 +221,7 @@ def test_07_sync_vouchers_drops_out_of_range_vouchers(monkeypatch):
     # MUST keep only the 1 voucher within FY 2024-2025!
     assert len(vchs) == 1, f"Expected 1 voucher in range, got {len(vchs)}"
     assert vchs[0]["voucherNumber"] == "VALID-FY24-01"
-    assert max_alter == 200
+    assert max_alter == 300
 
 
 def test_08_full_sync_with_cloud_id_and_date_range_wipe_replace(tmp_path, monkeypatch):

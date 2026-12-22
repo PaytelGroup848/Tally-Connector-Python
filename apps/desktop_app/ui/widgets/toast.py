@@ -117,9 +117,10 @@ class ToastNotification(QWidget):
         try:
             self.adjustSize()
             screen = None
-            if self.parent() and hasattr(self.parent(), "window"):
-                p_win = self.parent().window()
-                if p_win and hasattr(p_win, "screen") and p_win.screen():
+            parent_obj = self.parent()
+            if isinstance(parent_obj, QWidget):
+                p_win = parent_obj.window()
+                if p_win and p_win.screen():
                     screen = p_win.screen()
             if not screen:
                 screen = QGuiApplication.primaryScreen()

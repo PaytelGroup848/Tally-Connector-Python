@@ -242,27 +242,26 @@ class TestCloudAuthService(unittest.TestCase):
         self.assertEqual(len(records), 1)
         r = records[0]
 
-        # Verify top-level payload enrichment
-        self.assertEqual(r["voucherNumber"], "15")
-        self.assertEqual(r["customerName"], "Tarun Chaprana")
-        self.assertEqual(r["reference"], "ADD-001")
-        self.assertEqual(r["placeOfSupply"], "Delhi")
-        self.assertEqual(len(r["items"]), 1)
-        self.assertEqual(len(r["lines"]), 1)
-        self.assertIn("advancedSettings", r)
-        self.assertEqual(r["advancedSettings"]["dispatchDocNo"], "DC-100")
-        self.assertEqual(r["advancedSettings"]["vehicleNo"], "DL-01-AB-1234")
-        self.assertEqual(r["dispatchDocNo"], "DC-100")
-        self.assertEqual(r["vehicleNo"], "DL-01-AB-1234")
-
-        # Verify raw object enrichment
-        raw = r["raw"]
-        self.assertEqual(raw["reference"], "ADD-001")
-        self.assertEqual(raw["customerName"], "Tarun Chaprana")
-        self.assertIn("advancedSettings", raw)
-        self.assertEqual(raw["advancedSettings"]["dispatchDocNo"], "DC-100")
-        self.assertEqual(len(raw["items"]), 1)
-        self.assertEqual(len(raw["lines"]), 1)
+        # Verify nested {voucher, sync} schema (no duplicated raw or reportingSummary inside voucher records)
+        self.assertIn("voucher", r)
+        self.assertIn("sync", r)
+        self.assertNotIn("raw", r)
+        self.assertNotIn("reportingSummary", r)
+        v = r["voucher"]
+        self.assertEqual(v["number"], "15")
+        self.assertEqual(v["party"]["name"], "Tarun Chaprana")
+        self.assertEqual(v["reference"], "ADD-001")
+        self.assertEqual(v["party"]["placeOfSupply"], "Delhi")
+        self.assertEqual(len(v["inventoryEntries"]), 1)
+        self.assertEqual(len(v["ledgerEntries"]), 1)
+        self.assertEqual(v["dispatch"]["documentNo"], "DC-100")
+        self.assertEqual(v["dispatch"]["vehicleNo"], "DL-01-AB-1234")
+        self.assertEqual(v["order"]["number"], "PO-100")
+        self.assertEqual(v["consignee"]["name"], "Tarun Chaprana")
+        self.assertEqual(v["consignee"]["gstin"], "07AAAAA0000A1Z5")
+        self.assertEqual(sent_body["sync"]["jobId"], "job-123")
+        self.assertEqual(sent_body["sync"]["batchNumber"], 1)
+        self.assertTrue(sent_body["sync"]["isLastBatch"])
 
     @patch("httpx.Client.get")
     def test_get_me_preserves_user_fields_pure_api(self, mock_get):

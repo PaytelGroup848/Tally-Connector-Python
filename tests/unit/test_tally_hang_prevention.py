@@ -148,6 +148,8 @@ def test_sync_vouchers_skips_chk_xml_and_fallbacks_when_periodic_idle(monkeypatc
     class _FakeTallyClient:
         def send_xml_request(self, host, port, xml_content, timeout=None):
             sent_xmls.append(xml_content)
+            if "MaxVchRep" in xml_content:
+                return True, 200, "<ENVELOPE><MAXVCH><MAXALTERID>100</MAXALTERID></MAXVCH></ENVELOPE>", None
             return True, 200, "<ENVELOPE></ENVELOPE>", None
 
     class _FakeWorker:
@@ -173,11 +175,12 @@ def test_sync_vouchers_skips_chk_xml_and_fallbacks_when_periodic_idle(monkeypatc
     assert extracted == []
     assert max_alter == 100
     assert len(sent_xmls) == 1
+    assert "MaxVchRep" in sent_xmls[0]
 
-    # Now switch to manual sync (is_periodic=False): sanity chk_xml check MUST run
+    # Manual sync when W <= from_alter_id also must NOT issue unbounded chk_xml / Day Book scans
     sent_xmls.clear()
     worker.is_periodic = False
-    sync_vouchers(
+    extracted_m, max_alter_m = sync_vouchers(
         worker,
         "Demo Co",
         9000,
@@ -187,8 +190,10 @@ def test_sync_vouchers_skips_chk_xml_and_fallbacks_when_periodic_idle(monkeypatc
         from_alter_id=100,
     )
 
-    assert len(sent_xmls) >= 2
-    assert any("VOUCHERNUMBER" in x and "ALTERID" in x for x in sent_xmls)
+    assert extracted_m == []
+    assert max_alter_m == 100
+    assert len(sent_xmls) == 1
+    assert not any("Day Book" in x for x in sent_xmls)
 
 
 def test_periodic_sync_skips_heavy_masters_when_idle_and_runs_on_new_voucher(monkeypatch, tmp_path):

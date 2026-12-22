@@ -2,7 +2,7 @@
 
 import re
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Iterator
 from xml.etree import ElementTree as ET
 
 from shared.logging_config import get_logger
@@ -21,7 +21,7 @@ def _sanitize_tally_xml(xml_text: str) -> str:
     return _RE_UNBOUND_PREFIX.sub(r'<\1_\2\3>', clean)
 
 
-def _iter_tally_elements(xml_text: str, target_tag: str, state: dict[str, Any]):
+def _iter_tally_elements(xml_text: str, target_tag: str, state: dict[str, Any]) -> Iterator[ET.Element]:
     """
     Streams target XML elements via ET.XMLPullParser and immediately clears each
     element after consumption so large Tally exports never build a full DOM in RAM.
@@ -55,7 +55,12 @@ def _iter_tally_elements(xml_text: str, target_tag: str, state: dict[str, Any]):
             else:
                 break
 
-            for event, elem in parser.read_events():
+            for ev in parser.read_events():
+                if not isinstance(ev, tuple) or len(ev) != 2:
+                    continue
+                event, elem = ev
+                if not isinstance(elem, ET.Element):
+                    continue
                 if event == "start":
                     stack.append(elem)
                     if elem.tag == target_tag:
@@ -1748,4 +1753,83 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
     if stream_state.get("aborted"):
         return []
     return items
+
+
+def parse_max_voucher_alter_id(xml_text: str) -> tuple[bool, int, str | None]:
+    """
+    Parses the MaxVchRep TDL export response (<MAXVCH><MAXALTERID>...</MAXALTERID></MAXVCH>).
+    Returns (is_ok, max_alter_id, error_message). Empty <MAXALTERID></MAXALTERID> means 0 vouchers.
+    """
+    is_ok, root, err = parse_tally_xml_response(xml_text)
+    if not is_ok or root is None:
+        return False, 0, err or "Invalid Tally MaxVchRep response."
+
+    max_elem = root.find(".//MAXALTERID")
+    if max_elem is None:
+        return False, 0, "Missing MAXALTERID element in Tally MaxVchRep response."
+
+    raw_val = (max_elem.text or "").strip()
+    if not raw_val:
+        return True, 0, None
+
+    try:
+        parsed_val = int(raw_val)
+        return True, max(0, parsed_val), None
+    except ValueError:
+        return False, 0, f"Invalid MAXALTERID value in Tally response: {raw_val!r}"
+
+
+def parse_voucher_headers(xml_text: str) -> tuple[bool, list[dict[str, Any]], str | None]:
+    """
+    Streams a lightweight Voucher header collection XML and extracts only
+    (guid, alterid, masterid, date) dictionaries without retaining full voucher XML in RAM.
+    """
+    if not xml_text or not xml_text.strip():
+        return False, [], "Empty header response from Tally server."
+
+    stream_state: dict[str, Any] = {"aborted": False}
+    headers: list[dict[str, Any]] = []
+
+    for elem in _iter_tally_elements(xml_text, "VOUCHER", stream_state):
+        # Skip scalar <CMPINFO><VOUCHER>15800</VOUCHER></CMPINFO> node
+        if not elem.attrib and not list(elem) and elem.text and elem.text.strip().isdigit():
+            continue
+
+        guid_elem = elem.find("GUID")
+        alt_elem = elem.find("ALTERID")
+        mid_elem = elem.find("MASTERID")
+        date_elem = elem.find("DATE")
+
+        guid_val = guid_elem.text.strip() if guid_elem is not None and guid_elem.text else ""
+        alt_raw = alt_elem.text.strip() if alt_elem is not None and alt_elem.text else ""
+        mid_raw = mid_elem.text.strip() if mid_elem is not None and mid_elem.text else ""
+        date_raw = date_elem.text.strip() if date_elem is not None and date_elem.text else (elem.get("DATE") or "")
+
+        try:
+            alt_val = int(alt_raw) if alt_raw else 0
+        except ValueError:
+            alt_val = 0
+        try:
+            mid_val = int(mid_raw) if mid_raw else 0
+        except ValueError:
+            mid_val = 0
+
+        date_ymd = ""
+        if date_raw:
+            parsed_iso = format_tally_date(date_raw)
+            if parsed_iso and len(parsed_iso) == 10 and parsed_iso[4] == "-" and parsed_iso[7] == "-":
+                date_ymd = parsed_iso.replace("-", "")
+            elif date_raw.isdigit() and len(date_raw) == 8:
+                date_ymd = date_raw
+
+        headers.append({
+            "guid": guid_val,
+            "alterid": alt_val,
+            "masterid": mid_val,
+            "date": date_ymd,
+        })
+
+    if stream_state.get("aborted"):
+        return False, [], "Malformed XML or Tally LINEERROR in header response."
+    return True, headers, None
 

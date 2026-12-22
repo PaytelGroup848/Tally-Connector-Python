@@ -68,7 +68,7 @@ register_exception_handlers(app)
 
 @app.get("/version")
 @app.get("/api/version")
-async def get_public_version(request: Request = None):
+async def get_public_version(request: Request):
     import json
 
     v_file = Path("version.json")

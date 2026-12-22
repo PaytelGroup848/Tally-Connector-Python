@@ -6,6 +6,7 @@ Tracks failed login attempts per username and IP address to prevent brute-force 
 
 import time
 from typing import Dict, List
+from shared.constants import ErrorCode
 from shared.exceptions import AppException
 from shared.logging_config import get_logger
 
@@ -34,7 +35,7 @@ class LoginRateLimiter:
             raise AppException(
                 message=f"Too many failed login attempts. Please try again in {max(time_remaining, 1)} seconds.",
                 status_code=429,
-                error_code="RATE_LIMIT_EXCEEDED"
+                error_code=ErrorCode.RATE_LIMIT_EXCEEDED
             )
 
     def record_failed_attempt(self, identifier: str) -> None:

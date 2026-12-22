@@ -46,8 +46,9 @@ def _queue_sort_key(item: Dict[str, Any], idx: int = 0):
     except (ValueError, TypeError):
         prio = get_command_priority(item.get("cmd_type", ""))
     created_at = str(item.get("created_at") or "")
+    raw_seq = item.get("seq")
     try:
-        seq = int(item.get("seq")) if item.get("seq") is not None else idx
+        seq = int(raw_seq) if raw_seq is not None else idx
     except (ValueError, TypeError):
         seq = idx
     return (prio, created_at, seq, idx)

@@ -211,6 +211,77 @@ def get_local_checkpoint(company_key: str) -> Optional[Dict[str, Any]]:
 
 
 
+def normalize_sync_date_range(
+    from_date: Optional[str],
+    to_date: Optional[str],
+) -> Tuple[str, str, str]:
+    """
+    Canonicalizes sync date boundaries into (norm_from, norm_to, range_key).
+    Normalizes None, empty strings, "ALL", and 2000-01-01..2099-12-31 consistently to "ALL".
+    """
+    f_raw = str(from_date or "").strip()
+    t_raw = str(to_date or "").strip()
+    if (not f_raw and not t_raw) or f_raw.upper() == "ALL" or t_raw.upper() == "ALL":
+        return "ALL", "ALL", "ALL"
+
+    norm_f = format_tally_date(f_raw) if f_raw else "2000-01-01"
+    norm_t = format_tally_date(t_raw) if t_raw else "2099-12-31"
+    if norm_f == "2000-01-01" and norm_t == "2099-12-31":
+        return "ALL", "ALL", "ALL"
+    return norm_f, norm_t, f"{norm_f}..{norm_t}"
+
+
+def get_voucher_checkpoint_for_range(
+    cp: Optional[Dict[str, Any]],
+    from_date: Optional[str],
+    to_date: Optional[str],
+) -> Tuple[Optional[int], bool, str]:
+    """
+    Resolves (from_alter_id, is_date_changed, target_range_key) strictly within
+    the canonical requested date range so one FY checkpoint never advances or skips another.
+    """
+    _, _, target_range_key = normalize_sync_date_range(from_date, to_date)
+    if not isinstance(cp, dict) or not cp:
+        return None, False, target_range_key
+
+    last_from = cp.get("last_synced_from_date")
+    last_to = cp.get("last_synced_to_date")
+    if not last_from and not last_to:
+        last_synced_key = "UNSET"
+    else:
+        _, _, last_synced_key = normalize_sync_date_range(last_from, last_to)
+
+    is_date_changed = bool(last_synced_key != "UNSET" and target_range_key != last_synced_key)
+    raw_range_map = cp.get("date_range_checkpoints")
+    range_map: Dict[str, Any] = raw_range_map if isinstance(raw_range_map, dict) else {}
+
+    # Wait for explicit Cloud re-sync whenever active Cloud range differs from last_synced_range
+    if is_date_changed:
+        return None, True, target_range_key
+
+    # 1. Exact range-scoped checkpoint slot (survives failed range switches to other FYs)
+    if target_range_key in range_map:
+        entry = range_map.get(target_range_key)
+        raw_val = entry.get("last_voucher_alter_id") if isinstance(entry, dict) else entry
+        if raw_val is not None:
+            try:
+                return int(raw_val), False, target_range_key
+            except (ValueError, TypeError):
+                return None, False, target_range_key
+
+    # 2. Backward-compatibility fallback ONLY when last_synced_key matches target_range_key explicitly
+    # Missing/UNSET previous range must NEVER silently reuse an unrelated top-level checkpoint.
+    if last_synced_key == target_range_key and last_synced_key != "UNSET":
+        raw_top = cp.get("last_voucher_alter_id")
+        if raw_top is not None:
+            try:
+                return int(raw_top), False, target_range_key
+            except (ValueError, TypeError):
+                return None, False, target_range_key
+
+    return None, False, target_range_key
+
+
 def set_local_checkpoint(
     company_key: str,
     last_alter_id: int = 0,
@@ -222,10 +293,12 @@ def set_local_checkpoint(
     force_voucher_alter_reset: bool = False,
     last_synced_from_date: Optional[str] = None,
     last_synced_to_date: Optional[str] = None,
+    exact_voucher_alter: bool = False,
 ) -> None:
     """
     Persists sync checkpoint (alter IDs, sync status, stats) locally.
-    Enables incremental sync in pure cloud mode with zero MongoDB dependency.
+    Stores per-date-range voucher checkpoints in date_range_checkpoints so one FY
+    never advances or corrupts another FY's checkpoint.
     """
     if not company_key and not company_name and not cloud_company_id:
         return
@@ -258,6 +331,12 @@ def set_local_checkpoint(
                 for field in ("sync_from_date", "sync_to_date", "financial_year", "date_configured", "last_synced_from_date", "last_synced_to_date"):
                     if field in cand and cand[field] is not None and not updated_cp.get(field):
                         updated_cp[field] = cand[field]
+                cand_ranges = cand.get("date_range_checkpoints")
+                if isinstance(cand_ranges, dict) and cand_ranges:
+                    merged_ranges = dict(updated_cp.get("date_range_checkpoints") or {})
+                    for rk, rv in cand_ranges.items():
+                        merged_ranges.setdefault(rk, rv)
+                    updated_cp["date_range_checkpoints"] = merged_ranges
 
         # If date_configured is still not found, search all_cps by company_name
         if not updated_cp.get("date_configured") and company_name:
@@ -275,10 +354,42 @@ def set_local_checkpoint(
         updated_cp["status"] = status
         if last_alter_id > 0 or "last_alter_id" not in updated_cp:
             updated_cp["last_alter_id"] = max(last_alter_id, updated_cp.get("last_alter_id", 0))
+
+        eff_from = last_synced_from_date if last_synced_from_date is not None else updated_cp.get("last_synced_from_date") or updated_cp.get("sync_from_date")
+        eff_to = last_synced_to_date if last_synced_to_date is not None else updated_cp.get("last_synced_to_date") or updated_cp.get("sync_to_date")
+        has_explicit_range = bool(last_synced_from_date is not None or last_synced_to_date is not None or eff_from or eff_to)
+        _, _, target_range_key = normalize_sync_date_range(eff_from, eff_to)
+
+        range_map = dict(updated_cp.get("date_range_checkpoints") or {})
+        existing_range_entry = range_map.get(target_range_key)
+        if isinstance(existing_range_entry, dict):
+            prev_range_val = int(existing_range_entry.get("last_voucher_alter_id", 0) or 0)
+        elif existing_range_entry is not None:
+            prev_range_val = int(existing_range_entry or 0)
+        else:
+            prev_range_val = 0
+
         if force_voucher_alter_reset:
+            new_voucher_alt = 0
             updated_cp["last_voucher_alter_id"] = 0
+            if has_explicit_range:
+                range_map[target_range_key] = {"last_voucher_alter_id": 0, "updated_at": now_iso}
+        elif exact_voucher_alter:
+            # Used by run-start watermark sync completion: write exact range watermark without max() against other FYs
+            new_voucher_alt = max(0, int(last_voucher_alter_id or 0))
+            updated_cp["last_voucher_alter_id"] = new_voucher_alt
+            range_map[target_range_key] = {"last_voucher_alter_id": new_voucher_alt, "updated_at": now_iso}
         elif last_voucher_alter_id > 0 or "last_voucher_alter_id" not in updated_cp:
-            updated_cp["last_voucher_alter_id"] = max(last_voucher_alter_id, updated_cp.get("last_voucher_alter_id", 0))
+            # Only apply monotonic max within the same canonical date range (never across different FYs)
+            baseline = prev_range_val if (target_range_key in range_map or has_explicit_range) else int(updated_cp.get("last_voucher_alter_id", 0) or 0)
+            new_voucher_alt = max(int(last_voucher_alter_id or 0), baseline)
+            updated_cp["last_voucher_alter_id"] = new_voucher_alt
+            if has_explicit_range:
+                range_map[target_range_key] = {"last_voucher_alter_id": new_voucher_alt, "updated_at": now_iso}
+
+        if range_map:
+            updated_cp["date_range_checkpoints"] = range_map
+
         if stats:
             updated_cp["stats"] = stats
         if company_name:
@@ -382,8 +493,15 @@ def save_company_sync_dates(
         if resolved_cloud_id:
             updated_cp["cloud_company_id"] = resolved_cloud_id
 
-        # Reset voucher alter id checkpoint so vouchers for the newly selected date range are fully extracted
+        # Reset voucher alter id checkpoint ONLY for the newly selected range so other completed ranges remain intact
+        _, _, new_range_key = normalize_sync_date_range(from_date, to_date)
         if reset_voucher_checkpoint:
+            range_map = dict(updated_cp.get("date_range_checkpoints") or {})
+            range_map[new_range_key] = {
+                "last_voucher_alter_id": 0,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            updated_cp["date_range_checkpoints"] = range_map
             updated_cp["last_voucher_alter_id"] = 0
 
         all_cps[primary_key] = updated_cp

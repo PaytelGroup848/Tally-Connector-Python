@@ -479,17 +479,20 @@ class TestPureCloudSyncAndMatching:
         sent_body = post_kwargs["json"]
         assert sent_body["entityType"] == "VOUCHER"
         rec = sent_body["records"][0]
-        assert rec["voucherNumber"] == "INV-2026-001"
-        assert rec["invoiceNumber"] == "INV-2026-001"
-        assert rec["voucherType"] == "Sales"
-        assert rec["invoiceType"] == "Sales"
-        assert rec["date"] == "2026-10-28"
-        assert rec["invoiceDate"] == "2026-10-28"
-        assert rec["amount"] == 15000.0
-        assert rec["partyGstin"] == "07AAAAA0000A1Z5"
-        assert rec["gstin"] == "07AAAAA0000A1Z5"
-        assert len(rec["items"]) == 1
-        assert len(rec["lines"]) == 1
+        assert "raw" not in rec
+        assert "reportingSummary" not in rec
+        v = rec["voucher"]
+        assert v["number"] == "INV-2026-001"
+        assert v["invoiceNumber"] == "INV-2026-001"
+        assert v["type"] == "Sales"
+        assert v["invoiceType"] == "Sales"
+        assert v["date"] == "2026-10-28"
+        assert v["invoiceDate"] == "2026-10-28"
+        assert v["amount"] == 15000.0
+        assert v["party"]["gstin"] == "07AAAAA0000A1Z5"
+        assert v["party"]["name"] == "Acme Corp"
+        assert len(v["inventoryEntries"]) == 1
+        assert len(v["ledgerEntries"]) == 1
 
     def test_20_no_subscription_maps_to_registered_with_different_email(self):
         """Verifies 'No subscription found' from cloud is mapped to 'This company is already registered with a different email address.'"""
@@ -584,11 +587,18 @@ class TestPureCloudSyncAndMatching:
         assert sent_body["isFullReplace"] is True
         assert sent_body["startDate"] == "2025-03-01"
         assert sent_body["endDate"] == "2026-03-01"
+        assert sent_body["sync"]["jobId"] == "6ae49663fa5e92fc56700ccc"
+        assert sent_body["sync"]["type"] == "INITIAL"
+        assert sent_body["sync"]["isLastBatch"] is True
         assert len(sent_body["records"]) == 1
         rec = sent_body["records"][0]
-        assert rec["voucherId"] == "vch-4f3f4b54"
-        assert rec["voucherNumber"] == "14"
-        assert rec["amount"] == 116.82
+        assert "raw" not in rec
+        assert rec["voucher"]["id"] == "vch-4f3f4b54"
+        assert rec["voucher"]["number"] == "14"
+        assert rec["voucher"]["amount"] == 116.82
+        assert rec["sync"]["jobId"] == "6ae49663fa5e92fc56700ccc"
+        assert rec["sync"]["type"] == "INITIAL"
+        assert rec["sync"]["isFullReplace"] is True
 
         # 2. Test INCREMENTAL sync
         ok2, msg2, data2 = sync_client.sync_batch(

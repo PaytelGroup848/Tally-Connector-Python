@@ -1,6 +1,6 @@
 """Pure Cloud + JSON queue pending-command reconciliation."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from shared.auth.cloud_auth_service import cloud_auth_service
 from shared.logging_config import get_logger
@@ -56,27 +56,34 @@ def reconcile_pending_commands(
     extracted_ledgers: list,
     extracted_stock_items: list,
     extracted_vouchers: list,
+    extracted_voucher_nums: Optional[set[str]] = None,
 ):
     """
     Inspects local JSON queue and pending Cloud commands. If a queued item or command
     is confirmed as already synced/created in Tally Prime, marks it completed locally
     and notifies Cloud API (/commands/:id/result -> DONE).
     """
-    if not (extracted_ledgers or extracted_stock_items or extracted_vouchers):
+    if not (extracted_ledgers or extracted_stock_items or extracted_vouchers or extracted_voucher_nums):
         return None
 
     try:
-        ledger_names = {str(l.get("name") or "").strip().lower() for l in extracted_ledgers if isinstance(l, dict) and l.get("name")}
+        ledger_names = {
+            str(l.get("name") if isinstance(l, dict) else l or "").strip().lower()
+            for l in extracted_ledgers
+            if (l.get("name") if isinstance(l, dict) else l)
+        }
         stock_names = {
-            str(s.get("name") or s.get("itemName") or "").strip().lower()
+            str((s.get("name") or s.get("itemName")) if isinstance(s, dict) else s or "").strip().lower()
             for s in extracted_stock_items
-            if isinstance(s, dict) and (s.get("name") or s.get("itemName"))
+            if (isinstance(s, dict) and (s.get("name") or s.get("itemName"))) or (isinstance(s, str) and s.strip())
         }
         voucher_nums = {
             str(v.get("voucher_number") or v.get("voucherNumber") or "").strip().lower()
             for v in extracted_vouchers
             if isinstance(v, dict) and (v.get("voucher_number") or v.get("voucherNumber"))
         }
+        if extracted_voucher_nums:
+            voucher_nums.update(str(vn).strip().lower() for vn in extracted_voucher_nums if str(vn).strip())
 
         reconciled_ids: set[str] = set()
         org_str = str(org_oid or "") or getattr(cloud_auth_service, "organization_id", None)

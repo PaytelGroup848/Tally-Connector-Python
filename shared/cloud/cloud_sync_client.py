@@ -1,3 +1,5 @@
+import gzip
+import json
 import httpx
 from typing import Dict, Any, Optional, Tuple, List
 from shared.logging_config import get_logger
@@ -7,6 +9,227 @@ from shared.cloud.helpers import (
 )
 
 logger = get_logger("app.cloud.sync_client")
+
+
+def build_reporting_summary(
+    pl_data: Optional[Dict[str, Any]],
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Builds the company-level reportingSummary payload sent once per sync period."""
+    if not isinstance(pl_data, dict) or not pl_data:
+        return None
+
+    def _cat_obj(val: Any) -> Dict[str, Any]:
+        if isinstance(val, dict):
+            return {
+                "totalAmount": round(float(val.get("totalAmount") or 0.0), 2),
+                "ledgers": list(val.get("ledgers") or []),
+            }
+        return {"totalAmount": 0.0, "ledgers": []}
+
+    raw_period_val = pl_data.get("period")
+    raw_period: Dict[str, Any] = raw_period_val if isinstance(raw_period_val, dict) else {}
+    p_start = str(raw_period.get("startDate") or start_date or "")
+    p_end = str(raw_period.get("endDate") or end_date or "")
+    pl_sum_val = pl_data.get("plSummary")
+    pl_sum: Dict[str, Any] = pl_sum_val if isinstance(pl_sum_val, dict) else {}
+
+    summary_out: Dict[str, Any] = {
+        "salesAccounts": _cat_obj(pl_data.get("salesAccounts")),
+        "purchaseAccounts": _cat_obj(pl_data.get("purchaseAccounts")),
+        "directExpenses": _cat_obj(pl_data.get("directExpenses")),
+        "indirectExpenses": _cat_obj(pl_data.get("indirectExpenses")),
+        "directIncomes": _cat_obj(pl_data.get("directIncomes")),
+        "indirectIncomes": _cat_obj(pl_data.get("indirectIncomes")),
+        "plSummary": {
+            "openingStock": round(float(pl_sum.get("openingStock") or 0.0), 2),
+            "closingStock": round(float(pl_sum.get("closingStock") or 0.0), 2),
+            "grossProfit": round(float(pl_sum.get("grossProfit") or 0.0), 2),
+            "nettProfit": round(float(pl_sum.get("nettProfit") or 0.0), 2),
+            "purchaseAccountsTotal": round(float(pl_sum.get("purchaseAccountsTotal") or pl_sum.get("purchaseAccounts") or 0.0), 2),
+            "salesAccountsTotal": round(float(pl_sum.get("salesAccountsTotal") or pl_sum.get("salesAccounts") or 0.0), 2),
+            "purchaseAccounts": round(float(pl_sum.get("purchaseAccounts") or 0.0), 2),
+            "salesAccounts": round(float(pl_sum.get("salesAccounts") or 0.0), 2),
+            "directExpenses": round(float(pl_sum.get("directExpenses") or 0.0), 2),
+            "indirectExpenses": round(float(pl_sum.get("indirectExpenses") or 0.0), 2),
+            "directIncomes": round(float(pl_sum.get("directIncomes") or 0.0), 2),
+            "indirectIncomes": round(float(pl_sum.get("indirectIncomes") or 0.0), 2),
+        },
+    }
+    if p_start or p_end:
+        summary_out["period"] = {"startDate": p_start, "endDate": p_end}
+    return summary_out
+
+
+def build_voucher_batch_record(
+    r: Dict[str, Any],
+    sync_id: str = "",
+    sync_type: str = "INCREMENTAL",
+    is_full_replace: bool = False,
+    fmt_start: Optional[str] = None,
+    fmt_end: Optional[str] = None,
+    pl_ledger_map: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Formats a parsed voucher dict into the slim nested {voucher, sync} batch record."""
+    if isinstance(r.get("voucher"), dict) and isinstance(r.get("sync"), dict):
+        # Already mapped into canonical {voucher, sync} format; strip any accidental reportingSummary
+        v_copy = dict(r["voucher"])
+        s_copy = dict(r["sync"])
+        s_copy.setdefault("jobId", sync_id)
+        s_copy.setdefault("type", sync_type)
+        s_copy.setdefault("isFullReplace", is_full_replace)
+        if fmt_start:
+            s_copy.setdefault("startDate", fmt_start)
+        if fmt_end:
+            s_copy.setdefault("endDate", fmt_end)
+        s_copy.setdefault("status", "SYNCED")
+        return {"voucher": v_copy, "sync": s_copy}
+
+    raw_val = r.get("raw")
+    raw_dict: Dict[str, Any] = dict(raw_val) if isinstance(raw_val, dict) else {}
+
+    v_num = str(r.get("voucherNumber") or r.get("voucher_number") or raw_dict.get("name") or raw_dict.get("vouchernumber") or "")
+    v_type = str(r.get("voucherType") or r.get("voucher_type") or raw_dict.get("parent") or raw_dict.get("vouchertypename") or "Sales")
+    v_party = str(r.get("partyLedger") or r.get("party_ledger") or raw_dict.get("party") or raw_dict.get("partyledgername") or "Cash")
+
+    v_group = str(r.get("voucherGroup") or raw_dict.get("voucherGroup") or "").strip()
+    if not v_group or (pl_ledger_map and v_group in (v_type, "General", "Sales Accounts")):
+        from shared.cloud.voucher_group_resolver import resolve_voucher_group
+        v_group = resolve_voucher_group(r, pl_ledger_map=pl_ledger_map)
+
+    raw_amt = r.get("amount")
+    if raw_amt is None:
+        raw_amt = raw_dict.get("amount", raw_dict.get("closing_balance", raw_dict.get("closingbalance", 0.0)))
+    try:
+        amt_val = abs(float(raw_amt)) if raw_amt is not None else 0.0
+    except (ValueError, TypeError):
+        amt_val = 0.0
+
+    d_val = r.get("date") or raw_dict.get("date") or r.get("effectiveDate")
+    formatted_date = format_tally_date(d_val) or "2023-04-01"
+    v_narr = str(r.get("narration") or raw_dict.get("narration") or "")
+    t_ext_id = str(r.get("voucherId") or r.get("tallyExternalId") or r.get("guid") or raw_dict.get("guid") or v_num)
+    alter_id = int(raw_dict.get("alterid") or r.get("alterid") or r.get("alter_id") or r.get("alterId") or 0)
+
+    adv_settings = r.get("advancedSettings") or raw_dict.get("advancedSettings") or {}
+    if not isinstance(adv_settings, dict):
+        adv_settings = {}
+    ref_num = str(r.get("reference") or raw_dict.get("reference") or "")
+    ref_date = str(r.get("referenceDate") or raw_dict.get("referenceDate") or formatted_date)
+    pos_val = str(r.get("placeOfSupply") or raw_dict.get("placeOfSupply") or "")
+    party_gstin_val = str(r.get("partyGstin") or r.get("party_gstin") or r.get("gstin") or raw_dict.get("partyGstin") or raw_dict.get("partygstin") or "")
+
+    inv_items = list(r.get("inventoryEntries") or r.get("items") or [])
+    raw_ledger_lines = r.get("ledgerEntries") or r.get("lines") or []
+    bills = list(r.get("billAllocations") or [])
+    banks = list(r.get("bankAllocations") or [])
+
+    mapped_ledger_entries = []
+    for le in raw_ledger_lines:
+        if not isinstance(le, dict):
+            continue
+        le_bills = []
+        for b_idx, b in enumerate(le.get("billAllocations") or []):
+            if not isinstance(b, dict):
+                continue
+            le_bills.append({
+                "id": str(b.get("id") or b.get("tallyExternalId") or f"{t_ext_id}:bill:{b_idx}"),
+                "name": str(b.get("name") or b.get("billName") or v_num),
+                "type": str(b.get("type") or b.get("billType") or "On Account"),
+                "amount": float(b.get("amount") or 0.0),
+                "party": str(b.get("party") or le.get("ledgerName") or v_party),
+                "date": str(b.get("date") or formatted_date),
+            })
+        mapped_ledger_entries.append({
+            "ledgerName": str(le.get("ledgerName") or ""),
+            "amount": float(le.get("amount") or 0.0),
+            "isDeemedPositive": bool(le.get("isDeemedPositive", False)),
+            "isPartyLedger": bool(le.get("isPartyLedger", False)),
+            "billAllocations": le_bills,
+            "bankAllocations": list(le.get("bankAllocations") or []),
+            "description": str(le.get("description") or ""),
+        })
+
+    dispatch_doc_no = str(adv_settings.get("dispatchDocNo") or r.get("dispatchDocNo") or raw_dict.get("dispatchDocNo") or "")
+    dispatched_through = str(adv_settings.get("dispatchedThrough") or r.get("dispatchedThrough") or raw_dict.get("dispatchedThrough") or "")
+    destination = str(adv_settings.get("destination") or r.get("destination") or raw_dict.get("destination") or "")
+    vehicle_no = str(adv_settings.get("vehicleNo") or adv_settings.get("carrier") or r.get("vehicleNo") or raw_dict.get("vehicleNo") or "")
+    carrier_val = str(adv_settings.get("carrier") or r.get("carrier") or vehicle_no)
+    dispatch_date = str(adv_settings.get("dispatchDate") or adv_settings.get("dispatch_date") or r.get("dispatchDate") or r.get("dispatch_date") or raw_dict.get("dispatchDate") or "")
+    order_no = str(adv_settings.get("orderNo") or r.get("orderNo") or raw_dict.get("orderNo") or "")
+    order_date = str(adv_settings.get("orderDate") or r.get("orderDate") or raw_dict.get("orderDate") or "")
+    terms_val = str(adv_settings.get("terms") or r.get("terms") or raw_dict.get("terms") or "")
+    consignee_name = str(adv_settings.get("consigneeName") or r.get("consigneeName") or raw_dict.get("consigneeName") or "")
+    consignee_address = str(adv_settings.get("consigneeAddress") or r.get("consigneeAddress") or raw_dict.get("consigneeAddress") or "")
+    consignee_state = str(adv_settings.get("consigneeState") or r.get("consigneeState") or raw_dict.get("consigneeState") or "")
+    consignee_country = str(adv_settings.get("consigneeCountry") or r.get("consigneeCountry") or raw_dict.get("consigneeCountry") or "")
+    consignee_pincode = str(adv_settings.get("consigneePincode") or r.get("consigneePincode") or raw_dict.get("consigneePincode") or "")
+    consignee_gstin = str(adv_settings.get("consigneeGstin") or r.get("consigneeGstin") or raw_dict.get("consigneeGstin") or "")
+
+    sync_meta: Dict[str, Any] = {
+        "jobId": sync_id,
+        "type": sync_type,
+        "isFullReplace": is_full_replace,
+        "status": "SYNCED",
+    }
+    if fmt_start:
+        sync_meta["startDate"] = fmt_start
+    if fmt_end:
+        sync_meta["endDate"] = fmt_end
+
+    return {
+        "voucher": {
+            "id": t_ext_id,
+            "tallyExternalId": t_ext_id,
+            "alterId": alter_id,
+            "number": v_num,
+            "invoiceNumber": v_num,
+            "type": v_type,
+            "parent": str(raw_dict.get("parent") or v_type),
+            "group": str(v_group),
+            "invoiceType": v_type,
+            "parentVoucherType": str(r.get("parentVoucherType") or raw_dict.get("parentVoucherType") or ""),
+            "date": formatted_date,
+            "invoiceDate": formatted_date,
+            "reference": ref_num,
+            "referenceDate": ref_date,
+            "amount": float(amt_val),
+            "narration": v_narr,
+            "party": {
+                "name": v_party,
+                "ledgerName": v_party,
+                "gstin": party_gstin_val,
+                "placeOfSupply": pos_val,
+            },
+            "ledgerEntries": mapped_ledger_entries,
+            "inventoryEntries": inv_items,
+            "bankAllocations": banks,
+            "billAllocations": bills,
+            "dispatch": {
+                "documentNo": dispatch_doc_no,
+                "dispatchedThrough": dispatched_through,
+                "destination": destination,
+                "carrier": carrier_val,
+                "vehicleNo": vehicle_no,
+                "date": dispatch_date,
+            },
+            "order": {
+                "number": order_no,
+                "date": order_date,
+                "terms": terms_val,
+            },
+            "consignee": {
+                "name": consignee_name,
+                "address": consignee_address,
+                "state": consignee_state,
+                "country": consignee_country,
+                "pincode": consignee_pincode,
+                "gstin": consignee_gstin,
+            },
+        },
+        "sync": sync_meta,
+    }
 
 
 def _is_24_hex_id(val: Any) -> bool:
@@ -185,7 +408,8 @@ class CloudSyncClient:
         is_full_replace: Optional[bool] = None,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
-        pl_data: Optional[Dict[str, Any]] = None
+        pl_data: Optional[Dict[str, Any]] = None,
+        compress_gzip: bool = False,
     ) -> Tuple[bool, str, Dict[str, Any]]:
         """Calls Cloud Sync Batch endpoint (/companies/:id/sync/batch or /sync/batch)."""
         if not self.access_token:
@@ -585,247 +809,60 @@ class CloudSyncClient:
                     ledg_rec["bankDetails"] = b_det_copy
                 records_to_send.append(ledg_rec)
         elif norm_entity == "VOUCHER":
-            from shared.cloud.voucher_group_resolver import build_pl_ledger_group_map, resolve_voucher_group
+            from shared.cloud.voucher_group_resolver import build_pl_ledger_group_map
             pl_ledger_map = build_pl_ledger_group_map(pl_data=pl_data) if pl_data else None
 
             for r in items:
                 if not isinstance(r, dict):
                     continue
-                raw_val = r.get("raw")
-                raw_dict: Dict[str, Any] = dict(raw_val) if isinstance(raw_val, dict) else {}
-                
-                v_num = str(r.get("voucherNumber") or r.get("voucher_number") or raw_dict.get("name") or raw_dict.get("vouchernumber") or "")
-                v_type = str(r.get("voucherType") or r.get("voucher_type") or raw_dict.get("parent") or raw_dict.get("vouchertypename") or "Sales")
-                v_party = str(r.get("partyLedger") or r.get("party_ledger") or raw_dict.get("party") or raw_dict.get("partyledgername") or "Cash")
-
-                # Determine voucherGroup using ledger lines & P&L mapping
-                v_group = str(r.get("voucherGroup") or raw_dict.get("voucherGroup") or "").strip()
-                if not v_group or (pl_ledger_map and v_group in (v_type, "General", "Sales Accounts")):
-                    v_group = resolve_voucher_group(r, pl_ledger_map=pl_ledger_map) 
-                
-                raw_amt = r.get("amount")
-                if raw_amt is None:
-                    raw_amt = raw_dict.get("amount", raw_dict.get("closing_balance", raw_dict.get("closingbalance", 0.0)))
-                try:
-                    amt_val = abs(float(raw_amt)) if raw_amt is not None else 0.0
-                except (ValueError, TypeError):
-                    amt_val = 0.0
-
-                d_val = r.get("date") or raw_dict.get("date") or r.get("effectiveDate")
-                formatted_date = format_tally_date(d_val) or "2023-04-01"
-                v_narr = str(r.get("narration") or raw_dict.get("narration") or "")
-                t_ext_id = str(r.get("voucherId") or r.get("tallyExternalId") or r.get("guid") or raw_dict.get("guid") or v_num)
-
-                adv_settings = r.get("advancedSettings") or raw_dict.get("advancedSettings") or {}
-                ref_num = str(r.get("reference") or raw_dict.get("reference") or "")
-                ref_date = str(r.get("referenceDate") or raw_dict.get("referenceDate") or formatted_date)
-                pos_val = str(r.get("placeOfSupply") or raw_dict.get("placeOfSupply") or "")
-                cust_name = str(r.get("customerName") or r.get("customer") or v_party)
-                inv_items = r.get("items") or r.get("inventoryEntries") or []
-                ledger_lines = r.get("lines") or r.get("ledgerEntries") or []
-                bills = r.get("billAllocations") or []
-                banks = r.get("bankAllocations") or []
-
-                dispatch_doc_no = str(adv_settings.get("dispatchDocNo") or r.get("dispatchDocNo") or raw_dict.get("dispatchDocNo") or "")
-                dispatched_through = str(adv_settings.get("dispatchedThrough") or r.get("dispatchedThrough") or raw_dict.get("dispatchedThrough") or "")
-                destination = str(adv_settings.get("destination") or r.get("destination") or raw_dict.get("destination") or "")
-                vehicle_no = str(adv_settings.get("vehicleNo") or adv_settings.get("carrier") or r.get("vehicleNo") or raw_dict.get("vehicleNo") or "")
-                dispatch_date = str(adv_settings.get("dispatchDate") or adv_settings.get("dispatch_date") or r.get("dispatchDate") or r.get("dispatch_date") or raw_dict.get("dispatchDate") or "")
-                order_no = str(adv_settings.get("orderNo") or r.get("orderNo") or raw_dict.get("orderNo") or "")
-                order_date = str(adv_settings.get("orderDate") or r.get("orderDate") or raw_dict.get("orderDate") or "")
-                terms_val = str(adv_settings.get("terms") or r.get("terms") or raw_dict.get("terms") or "")
-                consignee_name = str(adv_settings.get("consigneeName") or r.get("consigneeName") or raw_dict.get("consigneeName") or "")
-                consignee_address = str(adv_settings.get("consigneeAddress") or r.get("consigneeAddress") or raw_dict.get("consigneeAddress") or "")
-                consignee_state = str(adv_settings.get("consigneeState") or r.get("consigneeState") or raw_dict.get("consigneeState") or "")
-                consignee_country = str(adv_settings.get("consigneeCountry") or r.get("consigneeCountry") or raw_dict.get("consigneeCountry") or "")
-                consignee_pincode = str(adv_settings.get("consigneePincode") or r.get("consigneePincode") or raw_dict.get("consigneePincode") or "")
-                consignee_gstin = str(adv_settings.get("consigneeGstin") or r.get("consigneeGstin") or raw_dict.get("consigneeGstin") or "")
-
-                clean_adv_settings = {
-                    "dispatchDocNo": dispatch_doc_no,
-                    "dispatchedThrough": dispatched_through,
-                    "destination": destination,
-                    "carrier": vehicle_no,
-                    "vehicleNo": vehicle_no,
-                    "dispatchDate": dispatch_date,
-                    "orderNo": order_no,
-                    "orderDate": order_date,
-                    "terms": terms_val,
-                    "consigneeName": consignee_name,
-                    "consigneeAddress": consignee_address,
-                    "consigneeState": consignee_state,
-                    "consigneeCountry": consignee_country,
-                    "consigneePincode": consignee_pincode,
-                    "consigneeGstin": consignee_gstin,
-                }
-
-                raw_obj = {
-                    "voucherId": str(t_ext_id),
-                    "tallyExternalId": str(t_ext_id),
-                    "name": str(raw_dict.get("name") or v_num),
-                    "voucherNumber": str(v_num),
-                    "parent": str(raw_dict.get("parent") or v_type),
-                    "voucherType": str(v_type),
-                    "voucherGroup": str(v_group),
-                    "party": str(raw_dict.get("party") or v_party),
-                    "partyLedger": str(v_party),
-                    "customerName": str(cust_name),
-                    "customer": str(cust_name),
-                    "date": str(formatted_date),
-                    "reference": str(ref_num),
-                    "referenceDate": str(ref_date),
-                    "placeOfSupply": str(pos_val),
-                    "amount": float(amt_val),
-                    "narration": str(v_narr),
-                    "items": inv_items,
-                    "lines": ledger_lines,
-                    "inventoryEntries": inv_items,
-                    "ledgerEntries": ledger_lines,
-                    "billAllocations": bills,
-                    "bankAllocations": banks,
-                    "advancedSettings": clean_adv_settings,
-                    "dispatchDetails": {
-                        "dispatchDocNo": dispatch_doc_no,
-                        "dispatchedThrough": dispatched_through,
-                        "destination": destination,
-                        "vehicleNo": vehicle_no,
-                        "dispatchDate": dispatch_date,
-                    },
-                    "orderDetails": {
-                        "orderNo": order_no,
-                        "orderDate": order_date,
-                        "terms": terms_val,
-                    },
-                    "consigneeDetails": {
-                        "consigneeName": consignee_name,
-                        "consigneeAddress": consignee_address,
-                        "consigneeState": consignee_state,
-                        "consigneeGstin": consignee_gstin,
-                    },
-                    "alterid": int(raw_dict.get("alterid") or r.get("alter_id") or r.get("alterId") or 0)
-                }
-
-                party_gstin_val = r.get("partyGstin") or r.get("party_gstin") or r.get("gstin") or raw_dict.get("partyGstin") or raw_dict.get("partygstin") or ""
-
-                records_to_send.append({
-                    "voucherId": str(t_ext_id),
-                    "tallyExternalId": str(t_ext_id),
-                    "voucherNumber": str(v_num),
-                    "invoiceNumber": str(v_num),
-                    "voucherType": str(v_type),
-                    "voucherGroup": str(v_group),
-                    "invoiceType": str(v_type),
-                    "date": str(formatted_date),
-                    "invoiceDate": str(formatted_date),
-                    "amount": float(amt_val),
-                    "partyGstin": str(party_gstin_val) if party_gstin_val else None,
-                    "gstin": str(party_gstin_val) if party_gstin_val else None,
-                    "partyLedger": str(v_party),
-                    "customerName": str(cust_name),
-                    "customer": str(cust_name),
-                    "partyName": str(v_party),
-                    "reference": str(ref_num),
-                    "referenceDate": str(ref_date),
-                    "placeOfSupply": str(pos_val),
-                    "narration": str(v_narr),
-                    "lines": ledger_lines,
-                    "items": inv_items,
-                    "inventoryEntries": inv_items,
-                    "ledgerEntries": ledger_lines,
-                    "billAllocations": bills,
-                    "bankAllocations": banks,
-                    "advancedSettings": clean_adv_settings,
-                    "dispatchDocNo": dispatch_doc_no,
-                    "dispatchedThrough": dispatched_through,
-                    "destination": destination,
-                    "carrier": vehicle_no,
-                    "vehicleNo": vehicle_no,
-                    "dispatchDate": dispatch_date,
-                    "orderNo": order_no,
-                    "orderDate": order_date,
-                    "terms": terms_val,
-                    "consigneeName": consignee_name,
-                    "consigneeAddress": consignee_address,
-                    "consigneeState": consignee_state,
-                    "consigneeGstin": consignee_gstin,
-                    "raw": raw_obj
-                })
+                records_to_send.append(
+                    build_voucher_batch_record(
+                        r,
+                        sync_id=sync_id,
+                        sync_type=eff_sync_type,
+                        is_full_replace=eff_full_replace,
+                        fmt_start=fmt_start,
+                        fmt_end=fmt_end,
+                        pl_ledger_map=pl_ledger_map,
+                    )
+                )
         else:
             records_to_send = items
 
-        # Inject sync metadata directly into each record & its raw dictionary
-        # This guarantees MongoDB/backend receives & saves these fields regardless of serializer
-        for r in records_to_send:
-            if isinstance(r, dict):
-                r["syncJobId"] = sync_id
-                r["syncType"] = eff_sync_type
-                r["isFullReplace"] = eff_full_replace
-                if fmt_start:
-                    r["startDate"] = fmt_start
-                if fmt_end:
-                    r["endDate"] = fmt_end
-                if norm_entity == "VOUCHER":
-                    vg = str(r.get("voucherGroup") or "").strip()
-                    if not vg or vg in (str(r.get("voucherType") or ""), "General"):
-                        from shared.cloud.voucher_group_resolver import resolve_voucher_group
-                        r["voucherGroup"] = resolve_voucher_group(r, pl_ledger_map=pl_data.get("_ledgerMap") if isinstance(pl_data, dict) else None)
-                if "raw" in r and isinstance(r["raw"], dict):
-                    r["raw"]["syncJobId"] = sync_id
-                    r["raw"]["syncType"] = eff_sync_type
-                    r["raw"]["isFullReplace"] = eff_full_replace
-                    if fmt_start:
-                        r["raw"]["startDate"] = fmt_start
-                    if fmt_end:
-                        r["raw"]["endDate"] = fmt_end
-                    if norm_entity == "VOUCHER":
-                        r["raw"]["voucherGroup"] = r.get("voucherGroup")
-
-        if norm_entity == "VOUCHER" and pl_data:
-            s_acc = pl_data.get("salesAccounts")
-            p_acc = pl_data.get("purchaseAccounts")
-            d_exp = pl_data.get("directExpenses")
-            ind_exp = pl_data.get("indirectExpenses")
-            d_inc = pl_data.get("directIncomes")
-            ind_inc = pl_data.get("indirectIncomes")
-            pl_sum = pl_data.get("plSummary")
-            pl_arr = pl_data.get("plAccounts")
+        # Inject sync metadata directly into non-VOUCHER records (VOUCHER carries slim {voucher, sync} without raw/P&L bloat)
+        if norm_entity != "VOUCHER":
             for r in records_to_send:
                 if isinstance(r, dict):
-                    if s_acc:
-                        r["salesAccounts"] = s_acc
-                    if p_acc:
-                        r["purchaseAccounts"] = p_acc
-                    if d_exp:
-                        r["directExpenses"] = d_exp
-                    if ind_exp:
-                        r["indirectExpenses"] = ind_exp
-                    if d_inc:
-                        r["directIncomes"] = d_inc
-                    if ind_inc:
-                        r["indirectIncomes"] = ind_inc
-                    if pl_sum:
-                        r["plSummary"] = pl_sum
-                    if pl_arr:
-                        r["plAccounts"] = pl_arr
+                    r["syncJobId"] = sync_id
+                    r["syncType"] = eff_sync_type
+                    r["isFullReplace"] = eff_full_replace
+                    if fmt_start:
+                        r["startDate"] = fmt_start
+                    if fmt_end:
+                        r["endDate"] = fmt_end
                     if "raw" in r and isinstance(r["raw"], dict):
-                        if s_acc:
-                            r["raw"]["salesAccounts"] = s_acc
-                        if p_acc:
-                            r["raw"]["purchaseAccounts"] = p_acc
-                        if d_exp:
-                            r["raw"]["directExpenses"] = d_exp
-                        if ind_exp:
-                            r["raw"]["indirectExpenses"] = ind_exp
-                        if d_inc:
-                            r["raw"]["directIncomes"] = d_inc
-                        if ind_inc:
-                            r["raw"]["indirectIncomes"] = ind_inc
-                        if pl_sum:
-                            r["raw"]["plSummary"] = pl_sum
-                        if pl_arr:
-                            r["raw"]["plAccounts"] = pl_arr
+                        r["raw"]["syncJobId"] = sync_id
+                        r["raw"]["syncType"] = eff_sync_type
+                        r["raw"]["isFullReplace"] = eff_full_replace
+                        if fmt_start:
+                            r["raw"]["startDate"] = fmt_start
+                        if fmt_end:
+                            r["raw"]["endDate"] = fmt_end
 
-        payload = {
+        sync_session_meta: Dict[str, Any] = {
+            "jobId": sync_id,
+            "type": eff_sync_type,
+            "batchNumber": batch_number,
+            "isLastBatch": is_last_batch,
+            "isFullReplace": eff_full_replace,
+        }
+        if fmt_start:
+            sync_session_meta["startDate"] = fmt_start
+        if fmt_end:
+            sync_session_meta["endDate"] = fmt_end
+
+        payload: Dict[str, Any] = {
+            "sync": sync_session_meta,
             "syncJobId": sync_id,
             "companyId": target_cid or "",
             "entityType": norm_entity,
@@ -833,7 +870,7 @@ class CloudSyncClient:
             "isFullReplace": eff_full_replace,
             "records": records_to_send,
             "batchNumber": batch_number,
-            "isLastBatch": is_last_batch
+            "isLastBatch": is_last_batch,
         }
 
         if fmt_start:
@@ -842,22 +879,9 @@ class CloudSyncClient:
             payload["endDate"] = fmt_end
 
         if norm_entity == "VOUCHER" and pl_data:
-            if pl_data.get("salesAccounts"):
-                payload["salesAccounts"] = pl_data.get("salesAccounts")
-            if pl_data.get("purchaseAccounts"):
-                payload["purchaseAccounts"] = pl_data.get("purchaseAccounts")
-            if pl_data.get("directExpenses"):
-                payload["directExpenses"] = pl_data.get("directExpenses")
-            if pl_data.get("indirectExpenses"):
-                payload["indirectExpenses"] = pl_data.get("indirectExpenses")
-            if pl_data.get("directIncomes"):
-                payload["directIncomes"] = pl_data.get("directIncomes")
-            if pl_data.get("indirectIncomes"):
-                payload["indirectIncomes"] = pl_data.get("indirectIncomes")
-            if pl_data.get("plSummary"):
-                payload["plSummary"] = pl_data.get("plSummary")
-            if pl_data.get("plAccounts"):
-                payload["plAccounts"] = pl_data.get("plAccounts")
+            rep_summary = build_reporting_summary(pl_data, fmt_start, fmt_end)
+            if rep_summary is not None:
+                payload["reportingSummary"] = rep_summary
 
         date_info = f" [{fmt_start} -> {fmt_end}]" if (eff_full_replace and fmt_start and fmt_end) else ""
         logger.info(
@@ -878,6 +902,13 @@ class CloudSyncClient:
             httpx.WriteError,
         )
 
+        def _send_request(url: str):
+            if compress_gzip:
+                gz_headers = {**headers, "Content-Encoding": "gzip"}
+                gz_body = gzip.compress(json.dumps(payload).encode("utf-8"))
+                return client.post(url, content=gz_body, headers=gz_headers, timeout=batch_timeout)
+            return client.post(url, json=payload, headers=headers, timeout=batch_timeout)
+
         last_err_msg = f"Failed to sync batch #{batch_number}"
         for attempt in range(1, max_attempts + 1):
             try:
@@ -886,7 +917,7 @@ class CloudSyncClient:
                 target_url = primary_url
                 for cand_url in candidate_urls:
                     target_url = cand_url
-                    res = client.post(target_url, json=payload, headers=headers, timeout=batch_timeout)
+                    res = _send_request(target_url)
                     if res.status_code != 404:
                         break
                     logger.info(f"Target {target_url} returned 404, falling back to next candidate URL...")
@@ -897,7 +928,7 @@ class CloudSyncClient:
                     refreshed, _ = self.refresh_token()
                     if refreshed and self.access_token:
                         headers["Authorization"] = f"Bearer {self.access_token}"
-                        res = client.post(target_url, json=payload, headers=headers, timeout=batch_timeout)
+                        res = _send_request(target_url)
                         data = res.json() if res and res.text else {}
 
                 if res and (res.status_code == 200 or data.get("success") is True):
@@ -905,9 +936,13 @@ class CloudSyncClient:
                     msg = data.get("message", f"Batch #{batch_number} synced successfully.")
                     return True, msg, resp_data
 
-                last_err_msg = self._extract_error_message(res, data, f"Failed to sync batch #{batch_number}") if res else "No response"
+                raw_err_msg = self._extract_error_message(res, data, f"Failed to sync batch #{batch_number}") if res else "No response"
                 status_code = res.status_code if res else None
-                logger.warning(f"Cloud sync/batch HTTP {status_code}: {last_err_msg}")
+                if status_code is not None and f"{status_code}" not in str(raw_err_msg):
+                    last_err_msg = f"HTTP {status_code}: {raw_err_msg}"
+                else:
+                    last_err_msg = str(raw_err_msg)
+                logger.warning(f"Cloud sync/batch HTTP {status_code}: {raw_err_msg}")
                 if status_code in retryable_statuses and attempt < max_attempts:
                     delay = 1.5 * (2 ** (attempt - 1))
                     logger.warning(

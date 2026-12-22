@@ -51,6 +51,8 @@ from apps.desktop_app.ui.threads.sync_handlers import (
 
     push_cloud_sync,
 
+    CloudSyncSession,
+
     reconcile_pending_commands,
 
 )
@@ -326,36 +328,34 @@ class BackgroundSyncWorker(QThread):
 
         from_date: Optional[str] = None,
 
-        to_date: Optional[str] = None
+        to_date: Optional[str] = None,
+
+        on_chunk=None,
+
+        out_status: Optional[Dict[str, Any]] = None,
 
     ) -> Tuple[List[Dict[str, Any]], int]:
 
+        kwargs: Dict[str, Any] = {
+            "from_alter_id": from_alter_id,
+            "base_pct": base_pct,
+            "idx": idx,
+            "total_companies": total_companies,
+            "from_date": from_date or self.from_date,
+            "to_date": to_date or self.to_date,
+        }
+        if on_chunk is not None:
+            kwargs["on_chunk"] = on_chunk
+        if out_status is not None:
+            kwargs["out_status"] = out_status
         return sync_vouchers(
-
             self,
-
             c_name,
-
             port,
-
             now_iso,
-
             org_oid,
-
             c_oid,
-
-            from_alter_id=from_alter_id,
-
-            base_pct=base_pct,
-
-            idx=idx,
-
-            total_companies=total_companies,
-
-            from_date=from_date or self.from_date,
-
-            to_date=to_date or self.to_date
-
+            **kwargs,
         )
 
 
@@ -467,26 +467,31 @@ class BackgroundSyncWorker(QThread):
 
         extracted_stock_items: list,
 
-        extracted_vouchers: list
+        extracted_vouchers: list,
+
+        extracted_voucher_nums: Optional[set] = None,
 
     ):
 
+        if extracted_voucher_nums is not None:
+            return reconcile_pending_commands(
+                self,
+                c_name,
+                org_oid,
+                c_oid,
+                extracted_ledgers,
+                extracted_stock_items,
+                extracted_vouchers,
+                extracted_voucher_nums=extracted_voucher_nums,
+            )
         return reconcile_pending_commands(
-
             self,
-
             c_name,
-
             org_oid,
-
             c_oid,
-
             extracted_ledgers,
-
             extracted_stock_items,
-
-            extracted_vouchers
-
+            extracted_vouchers,
         )
 
 
@@ -593,27 +598,19 @@ class BackgroundSyncWorker(QThread):
         now_dt = datetime.now(timezone.utc)
 
         # Always load local checkpoint before incremental/date-change checks so date-range wipe detection never hits UnboundLocalError
-        from shared.cloud.helpers import get_local_checkpoint, get_company_sync_dates, format_tally_date
+        from shared.cloud.helpers import (
+            get_local_checkpoint,
+            get_company_sync_dates,
+            format_tally_date,
+            normalize_sync_date_range,
+            get_voucher_checkpoint_for_range,
+        )
         local_cp = (
             get_local_checkpoint(cloud_cid or c_name)
             or get_local_checkpoint(c_name)
             or get_local_checkpoint(tally_c_name)
             or local_cp
         )
-
-        # Determine if incremental sync can be used for vouchers
-        from_alter_id: Optional[int] = None
-
-        if not self.is_full_sync:
-            # CRITICAL: Vouchers have an independent ALTERID counter in Tally from Masters (Ledgers/Stock).
-            # NEVER fall back to last_alter_id, which would filter out vouchers with lower alter IDs.
-            if local_cp:
-                raw_alt = local_cp.get("last_voucher_alter_id")
-                if raw_alt is not None:
-                    try:
-                        from_alter_id = int(raw_alt)
-                    except (ValueError, TypeError):
-                        from_alter_id = None
 
         comp_from_date = self.from_date
         comp_to_date = self.to_date
@@ -629,24 +626,35 @@ class BackgroundSyncWorker(QThread):
         else:
             is_date_filtered = True
 
-        fmt_comp_from = format_tally_date(comp_from_date) if comp_from_date else None
-        fmt_comp_to = format_tally_date(comp_to_date) if comp_to_date else None
+        norm_comp_from, norm_comp_to, _ = normalize_sync_date_range(comp_from_date, comp_to_date)
+        fmt_comp_from = None if norm_comp_from == "ALL" else norm_comp_from
+        fmt_comp_to = None if norm_comp_to == "ALL" else norm_comp_to
 
-        last_synced_from = local_cp.get("last_synced_from_date") if local_cp else None
-        last_synced_to = local_cp.get("last_synced_to_date") if local_cp else None
+        # Resolve per-date-range voucher checkpoint & normalized date-change status
+        # Never reuse a checkpoint from a different FY or UNSET range.
+        range_cp_alter_id, is_date_changed, _ = get_voucher_checkpoint_for_range(
+            local_cp, comp_from_date, comp_to_date
+        )
 
-        is_date_changed = False
-        if fmt_comp_from and last_synced_from and fmt_comp_from != last_synced_from:
-            is_date_changed = True
-        elif fmt_comp_to and last_synced_to and fmt_comp_to != last_synced_to:
-            is_date_changed = True
+        from_alter_id: Optional[int] = None
+        if not self.is_full_sync and not is_date_changed:
+            from_alter_id = range_cp_alter_id
 
         if is_date_changed:
-            logger.info(f"Sync date range changed for '{c_name}' ({last_synced_from}..{last_synced_to} -> {fmt_comp_from}..{fmt_comp_to}). Forcing INITIAL sync with full replace.")
+            last_synced_from = local_cp.get("last_synced_from_date") if local_cp else None
+            last_synced_to = local_cp.get("last_synced_to_date") if local_cp else None
+            logger.info(
+                f"Sync date range changed for '{c_name}' ({last_synced_from}..{last_synced_to} -> "
+                f"{norm_comp_from}..{norm_comp_to}). Forcing INITIAL sync with full replace."
+            )
             from_alter_id = None
 
         comp_throttle_key = c_name.strip().lower()
         is_idle_periodic_mode = bool(getattr(self, "is_periodic", False) and not self.is_full_sync and not is_date_changed)
+        is_incremental = bool(from_alter_id and from_alter_id > 0 and not is_date_changed)
+        is_full_replace = not is_incremental
+
+        use_streaming = ("_sync_vouchers" not in self.__dict__) and ("_push_cloud_sync" not in self.__dict__)
 
         extracted_ledgers: List[Dict[str, Any]] = []
         max_ledger_alter = 0
@@ -656,6 +664,318 @@ class BackgroundSyncWorker(QThread):
         max_voucher_alter = 0
         extracted_pl_accounts: List[Dict[str, Any]] = []
         skipped_heavy_masters = False
+
+        if use_streaming:
+            v_status: Dict[str, Any] = {}
+            total_ledger_count = 0
+            total_item_count = 0
+            total_voucher_count = 0
+            reconcile_ledger_names: List[str] = []
+            reconcile_stock_names: List[str] = []
+            reconcile_voucher_nums: set = set()
+            session = CloudSyncSession(
+                worker=self,
+                c_name=c_name,
+                c_guid=c_guid,
+                base_pct=base_pct,
+                idx=idx,
+                total_companies=total_companies,
+                is_incremental=is_incremental,
+                company_id=cloud_cid,
+                start_date=fmt_comp_from,
+                end_date=fmt_comp_to,
+                is_full_replace=is_full_replace,
+            )
+
+            def _cleanup_and_abort(err_text: str, send_failed: bool = True) -> Tuple[bool, str]:
+                extracted_ledgers.clear()
+                extracted_stock_items.clear()
+                extracted_pl_accounts.clear()
+                session.abort(err_text, send_failed_complete=send_failed)
+                from shared.memory_trim import trim_process_memory
+                trim_process_memory(empty_working_set=True)
+                self.progress_changed.emit(base_pct + 95, f"⚠️ '{c_name}': {err_text}")
+                return False, f"{c_name}: {err_text}"
+
+            if is_idle_periodic_mode:
+                last_master_ts = _LAST_FULL_MASTER_SYNC_AT.get(comp_throttle_key, 0.0)
+                masters_cooldown_elapsed = (time.monotonic() - last_master_ts) >= PERIODIC_MASTER_REFRESH_SECONDS
+                masters_pushed = {"done": False, "failed": False, "err": ""}
+
+                def _prepare_periodic_session_and_masters() -> bool:
+                    nonlocal max_ledger_alter, max_stock_alter, total_ledger_count, total_item_count
+                    if masters_pushed["done"]:
+                        return not masters_pushed["failed"]
+                    masters_pushed["done"] = True
+                    self.progress_changed.emit(base_pct + 50, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Masters & Balances...")
+                    self._sync_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                    self._sync_godowns(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                    self._sync_units(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                    self._sync_stock_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                    self._sync_voucher_types(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                    if self._is_cancelled:
+                        masters_pushed["failed"] = True
+                        masters_pushed["err"] = "Cancelled"
+                        return False
+                    l_list, m_l = self._sync_ledgers(tally_c_name, tally_port, now_iso, now_dt, org_oid, c_oid)
+                    if self._is_cancelled:
+                        masters_pushed["failed"] = True
+                        masters_pushed["err"] = "Cancelled"
+                        return False
+                    s_list, m_s = self._sync_stock_items(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                    if self._is_cancelled:
+                        masters_pushed["failed"] = True
+                        masters_pushed["err"] = "Cancelled"
+                        return False
+                    pl_list = self._sync_pl_accounts(
+                        tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
+                    )
+                    _LAST_FULL_MASTER_SYNC_AT[comp_throttle_key] = time.monotonic()
+
+                    max_ledger_alter = m_l
+                    max_stock_alter = m_s
+                    total_ledger_count = len(l_list)
+                    total_item_count = len(s_list)
+                    reconcile_ledger_names.extend(
+                        str(l.get("name") or "") for l in l_list if isinstance(l, dict) and l.get("name")
+                    )
+                    reconcile_stock_names.extend(
+                        str(s.get("name") or s.get("itemName") or "")
+                        for s in s_list
+                        if isinstance(s, dict) and (s.get("name") or s.get("itemName"))
+                    )
+                    session.update_pl_context(pl_list, l_list)
+                    ok_start, err_start = session.ensure_started(
+                        total_ledgers=total_ledger_count,
+                        total_stock=total_item_count,
+                        last_alter_id=max(max_ledger_alter, max_stock_alter, from_alter_id or 0),
+                    )
+                    if not ok_start:
+                        l_list.clear()
+                        s_list.clear()
+                        pl_list.clear()
+                        masters_pushed["failed"] = True
+                        masters_pushed["err"] = err_start
+                        return False
+                    ok_l = session.add_ledgers(l_list)
+                    l_list.clear()
+                    ok_s = ok_l and session.add_stock_items(s_list)
+                    s_list.clear()
+                    pl_list.clear()
+                    if not ok_s:
+                        masters_pushed["failed"] = True
+                        masters_pushed["err"] = (
+                            "Sync cancelled by user" if self._is_cancelled else "; ".join(session.failed_batches[:2]) or "Batch push failed"
+                        )
+                        return False
+                    return True
+
+                def _on_periodic_chunk(v_chunk: List[Dict[str, Any]]) -> bool:
+                    if not _prepare_periodic_session_and_masters():
+                        return False
+                    return session.add_vouchers(v_chunk)
+
+                sync_label = f"Delta > {from_alter_id}" if from_alter_id else "Full"
+                self.progress_changed.emit(base_pct + 40, f"[{idx}/{total_companies}] Checking '{tally_c_name}' Vouchers ({sync_label})...")
+                _, max_voucher_alter = self._sync_vouchers(
+                    tally_c_name, tally_port, now_iso, org_oid, c_oid,
+                    from_alter_id=from_alter_id, base_pct=base_pct, idx=idx, total_companies=total_companies,
+                    from_date=comp_from_date, to_date=comp_to_date,
+                    on_chunk=_on_periodic_chunk,
+                    out_status=v_status,
+                )
+                if self._is_cancelled or v_status.get("cancelled"):
+                    session.abort("Cancelled", send_failed_complete=False)
+                    return False, "Cancelled"
+                if not v_status.get("ok"):
+                    return _cleanup_and_abort(masters_pushed.get("err") or session.last_error or v_status.get("error") or "Voucher extraction failed")
+
+                total_voucher_count = int(v_status.get("voucher_count") or 0)
+                reconcile_voucher_nums = set(v_status.get("voucher_nums") or ())
+                max_voucher_alter = int(v_status.get("watermark") or 0)
+
+                if total_voucher_count == 0 and not masters_pushed["done"]:
+                    if masters_cooldown_elapsed or not is_incremental:
+                        if not _prepare_periodic_session_and_masters():
+                            if self._is_cancelled:
+                                session.abort("Cancelled", send_failed_complete=False)
+                                return False, "Cancelled"
+                            return _cleanup_and_abort(masters_pushed.get("err") or "Cloud push failed")
+                    else:
+                        skipped_heavy_masters = True
+
+                last_alter_id = max(max_ledger_alter, max_stock_alter, max_voucher_alter, from_alter_id or 0)
+                if skipped_heavy_masters and total_voucher_count == 0:
+                    if max_voucher_alter > (from_alter_id or 0):
+                        from shared.cloud.helpers import set_local_checkpoint
+                        set_local_checkpoint(
+                            company_key=cloud_cid or c_name,
+                            last_alter_id=last_alter_id,
+                            last_voucher_alter_id=max_voucher_alter,
+                            status="SYNCED",
+                            company_name=c_name,
+                            cloud_company_id=str(cloud_cid) if cloud_cid else "",
+                            last_synced_from_date=norm_comp_from,
+                            last_synced_to_date=norm_comp_to,
+                            exact_voucher_alter=True,
+                        )
+                    return True, ""
+
+                push_ok, push_msg = session.finish(last_alter_id=last_alter_id)
+                if not push_ok:
+                    return _cleanup_and_abort(push_msg, send_failed=False)
+            else:
+                self.progress_changed.emit(base_pct + 16, f"[{idx}/{total_companies}] Extracting Groups...")
+                self._sync_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self.progress_changed.emit(base_pct + 18, f"[{idx}/{total_companies}] Extracting Godowns...")
+                self._sync_godowns(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self.progress_changed.emit(base_pct + 20, f"[{idx}/{total_companies}] Extracting Units of Measure...")
+                self._sync_units(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self._sync_stock_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                self.progress_changed.emit(base_pct + 22, f"[{idx}/{total_companies}] Extracting Voucher Types...")
+                self._sync_voucher_types(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+
+                if self._is_cancelled:
+                    return False, "Cancelled"
+
+                self.progress_changed.emit(base_pct + 25, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Ledgers & Accounts...")
+                extracted_ledgers, max_ledger_alter = self._sync_ledgers(tally_c_name, tally_port, now_iso, now_dt, org_oid, c_oid)
+                if self._is_cancelled:
+                    extracted_ledgers.clear()
+                    return False, "Cancelled"
+
+                self.progress_changed.emit(base_pct + 45, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Stock Items & Inventory...")
+                extracted_stock_items, max_stock_alter = self._sync_stock_items(tally_c_name, tally_port, now_iso, org_oid, c_oid)
+                if self._is_cancelled:
+                    extracted_ledgers.clear()
+                    extracted_stock_items.clear()
+                    return False, "Cancelled"
+
+                self.progress_changed.emit(base_pct + 55, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Profit & Loss Accounts...")
+                extracted_pl_accounts = self._sync_pl_accounts(
+                    tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
+                )
+                if self._is_cancelled:
+                    extracted_ledgers.clear()
+                    extracted_stock_items.clear()
+                    extracted_pl_accounts.clear()
+                    return False, "Cancelled"
+                _LAST_FULL_MASTER_SYNC_AT[comp_throttle_key] = time.monotonic()
+
+                total_ledger_count = len(extracted_ledgers)
+                total_item_count = len(extracted_stock_items)
+                reconcile_ledger_names.extend(
+                    str(l.get("name") or "") for l in extracted_ledgers if isinstance(l, dict) and l.get("name")
+                )
+                reconcile_stock_names.extend(
+                    str(s.get("name") or s.get("itemName") or "")
+                    for s in extracted_stock_items
+                    if isinstance(s, dict) and (s.get("name") or s.get("itemName"))
+                )
+
+                session.update_pl_context(extracted_pl_accounts, extracted_ledgers)
+                if not is_incremental or total_ledger_count > 0 or total_item_count > 0:
+                    ok_start, err_start = session.ensure_started(
+                        total_ledgers=total_ledger_count,
+                        total_stock=total_item_count,
+                        last_alter_id=max(max_ledger_alter, max_stock_alter, from_alter_id or 0),
+                    )
+                    if not ok_start:
+                        return _cleanup_and_abort(err_start, send_failed=False)
+
+                if not session.add_ledgers(extracted_ledgers):
+                    extracted_ledgers.clear()
+                    extracted_stock_items.clear()
+                    extracted_pl_accounts.clear()
+                    if self._is_cancelled:
+                        return False, "Cancelled"
+                    return _cleanup_and_abort("; ".join(session.failed_batches[:2]) or "Ledger push failed")
+                extracted_ledgers.clear()
+
+                if not session.add_stock_items(extracted_stock_items):
+                    extracted_stock_items.clear()
+                    extracted_pl_accounts.clear()
+                    if self._is_cancelled:
+                        return False, "Cancelled"
+                    return _cleanup_and_abort("; ".join(session.failed_batches[:2]) or "Stock push failed")
+                extracted_stock_items.clear()
+                extracted_pl_accounts.clear()
+                from shared.memory_trim import trim_process_memory
+                trim_process_memory(empty_working_set=True)
+
+                sync_label = f"Delta > {from_alter_id}" if from_alter_id else "Full"
+                self.progress_changed.emit(base_pct + 60, f"[{idx}/{total_companies}] Streaming '{tally_c_name}' Vouchers ({sync_label})...")
+                _, max_voucher_alter = self._sync_vouchers(
+                    tally_c_name, tally_port, now_iso, org_oid, c_oid,
+                    from_alter_id=from_alter_id, base_pct=base_pct, idx=idx, total_companies=total_companies,
+                    from_date=comp_from_date, to_date=comp_to_date,
+                    on_chunk=session.add_vouchers,
+                    out_status=v_status,
+                )
+                if self._is_cancelled or v_status.get("cancelled"):
+                    session.abort("Cancelled", send_failed_complete=False)
+                    return False, "Cancelled"
+                if not v_status.get("ok"):
+                    return _cleanup_and_abort(session.last_error or v_status.get("error") or "Voucher extraction failed")
+
+                total_voucher_count = int(v_status.get("voucher_count") or 0)
+                reconcile_voucher_nums = set(v_status.get("voucher_nums") or ())
+                max_voucher_alter = int(v_status.get("watermark") or 0)
+                last_alter_id = max(max_ledger_alter, max_stock_alter, max_voucher_alter, from_alter_id or 0)
+
+                push_ok, push_msg = session.finish(last_alter_id=last_alter_id)
+                if not push_ok:
+                    return _cleanup_and_abort(push_msg, send_failed=False)
+
+            self._reconcile_pending_commands(
+                c_name,
+                org_oid,
+                c_oid,
+                reconcile_ledger_names,
+                reconcile_stock_names,
+                [],
+                extracted_voucher_nums=reconcile_voucher_nums,
+            )
+            reconcile_ledger_names.clear()
+            reconcile_stock_names.clear()
+            reconcile_voucher_nums.clear()
+
+            if not is_date_filtered:
+                try:
+                    from apps.desktop_app.ui.threads.company_fetch_worker import fetch_tally_company_statistics
+                    t_stats = fetch_tally_company_statistics(tally_c_name, host=self.tally_host, port=tally_port, timeout=2.0)
+                    if t_stats and isinstance(t_stats, dict):
+                        if t_stats.get("vouchers") is not None and t_stats["vouchers"] > 0:
+                            total_voucher_count = t_stats["vouchers"]
+                        if t_stats.get("ledgers") is not None and t_stats["ledgers"] > 0:
+                            total_ledger_count = t_stats["ledgers"]
+                        if t_stats.get("items") is not None and t_stats["items"] > 0:
+                            total_item_count = t_stats["items"]
+                except Exception:
+                    pass
+
+            stats_dict = {
+                "ledgers": total_ledger_count,
+                "vouchers": total_voucher_count,
+                "items": total_item_count,
+            }
+
+            from shared.cloud.helpers import set_local_checkpoint
+
+            set_local_checkpoint(
+                company_key=cloud_cid or c_name,
+                last_alter_id=last_alter_id,
+                last_voucher_alter_id=max_voucher_alter,
+                status="SYNCED",
+                stats=stats_dict,
+                company_name=c_name,
+                cloud_company_id=str(cloud_cid) if cloud_cid else "",
+                last_synced_from_date=norm_comp_from,
+                last_synced_to_date=norm_comp_to,
+                exact_voucher_alter=True,
+            )
+            self.company_synced.emit(c_name, stats_dict)
+            return True, ""
 
         if is_idle_periodic_mode:
             # Periodic mode: check lightweight delta vouchers FIRST before hitting heavy full Masters/Ledgers/Stock/P&L
@@ -727,6 +1047,11 @@ class BackgroundSyncWorker(QThread):
             if self._is_cancelled:
                 return False, "Cancelled"
 
+            self.progress_changed.emit(base_pct + 55, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Profit & Loss Accounts...")
+            extracted_pl_accounts = self._sync_pl_accounts(
+                tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
+            )
+
             sync_label = f"Delta > {from_alter_id}" if from_alter_id else "Full"
             self.progress_changed.emit(base_pct + 60, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Vouchers ({sync_label})...")
             extracted_vouchers, max_voucher_alter = self._sync_vouchers(
@@ -734,16 +1059,9 @@ class BackgroundSyncWorker(QThread):
                 from_alter_id=from_alter_id, base_pct=base_pct, idx=idx, total_companies=total_companies,
                 from_date=comp_from_date, to_date=comp_to_date
             )
-
-            self.progress_changed.emit(base_pct + 68, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Profit & Loss Accounts...")
-            extracted_pl_accounts = self._sync_pl_accounts(
-                tally_c_name, tally_port, from_date=comp_from_date, to_date=comp_to_date
-            )
             _LAST_FULL_MASTER_SYNC_AT[comp_throttle_key] = time.monotonic()
 
         last_alter_id = max(max_ledger_alter, max_stock_alter, max_voucher_alter, from_alter_id or 0)
-        is_incremental = bool(from_alter_id and from_alter_id > 0 and not is_date_changed)
-        is_full_replace = not is_incremental
 
         push_ok, push_msg = self._push_cloud_sync(
             c_name, c_guid, extracted_ledgers, extracted_stock_items,
@@ -852,9 +1170,11 @@ class BackgroundSyncWorker(QThread):
 
             cloud_company_id=str(cloud_cid) if cloud_cid else "",
 
-            last_synced_from_date=fmt_comp_from,
+            last_synced_from_date=norm_comp_from,
 
-            last_synced_to_date=fmt_comp_to
+            last_synced_to_date=norm_comp_to,
+
+            exact_voucher_alter=True,
 
         )
 

@@ -7,7 +7,7 @@ Central constants for error codes, environment names, and default ports.
 from enum import Enum
 
 APP_NAME = "CtrlBooks"
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 
 class Environment(str, Enum):
     DEVELOPMENT = "development"
@@ -19,6 +19,7 @@ class ErrorCode(str, Enum):
     CONFIGURATION_ERROR = "CONFIGURATION_ERROR"
     AUTHENTICATION_ERROR = "AUTHENTICATION_ERROR"
     AUTHORIZATION_ERROR = "AUTHORIZATION_ERROR"
+    RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED"
     NOT_FOUND = "NOT_FOUND"
     CONFLICT = "CONFLICT"
     EXTERNAL_SERVICE_ERROR = "EXTERNAL_SERVICE_ERROR"

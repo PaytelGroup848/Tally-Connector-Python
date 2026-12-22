@@ -231,40 +231,27 @@ def test_voucher_batch_with_pl_data_payload():
     assert sent_body["companyId"] == "6ae5d28e170b689d53e13f31"
     assert sent_body["isLastBatch"] is True
 
-    # Verify PL data attached to top-level payload
-    assert "salesAccounts" in sent_body
-    assert sent_body["salesAccounts"]["totalAmount"] == 6422473.35
-    assert "purchaseAccounts" in sent_body
-    assert sent_body["purchaseAccounts"]["totalAmount"] == 6344357.58
-    assert "directExpenses" in sent_body
-    assert sent_body["directExpenses"]["totalAmount"] == 630.0
-    assert "indirectExpenses" in sent_body
-    assert sent_body["indirectExpenses"]["totalAmount"] == 14592.48
-    assert "directIncomes" in sent_body
-    assert "indirectIncomes" in sent_body
-    assert sent_body["indirectIncomes"]["totalAmount"] == 45325.0
-    assert "plSummary" in sent_body
-    assert sent_body["plSummary"]["grossProfit"] == 860941.29
-    assert "plAccounts" in sent_body
-    assert len(sent_body["plAccounts"]) == 2
+    # Verify reportingSummary is sent ONCE at top-level payload with period (NOT inside voucher records or raw)
+    assert "reportingSummary" in sent_body
+    rep = sent_body["reportingSummary"]
+    assert rep["period"] == {"startDate": "2026-04-01", "endDate": "2026-10-03"}
+    assert rep["salesAccounts"]["totalAmount"] == 6422473.35
+    assert rep["purchaseAccounts"]["totalAmount"] == 6344357.58
+    assert rep["directExpenses"]["totalAmount"] == 630.0
+    assert rep["indirectExpenses"]["totalAmount"] == 14592.48
+    assert rep["directIncomes"]["totalAmount"] == 0.0
+    assert rep["indirectIncomes"]["totalAmount"] == 45325.0
+    assert rep["plSummary"]["grossProfit"] == 860941.29
+    assert "plAccounts" not in rep
 
-    # Verify voucherGroup injected into records and records.raw
+    # Verify voucherGroup mapped cleanly inside voucher sub-object and NO duplicated PL/raw inside records
     rec = sent_body["records"][0]
-    assert rec["voucherGroup"] == "Sales Accounts"
-    assert rec["raw"]["voucherGroup"] == "Sales Accounts"
-
-    # Verify PL data also injected into record and record.raw (for MongoDB persistence)
-    assert rec["purchaseAccounts"]["totalAmount"] == 6344357.58
-    assert rec["salesAccounts"]["totalAmount"] == 6422473.35
-    assert rec["directExpenses"]["totalAmount"] == 630.0
-    assert rec["indirectExpenses"]["totalAmount"] == 14592.48
-    assert rec["indirectIncomes"]["totalAmount"] == 45325.0
-    assert rec["raw"]["purchaseAccounts"]["totalAmount"] == 6344357.58
-    assert rec["raw"]["salesAccounts"]["totalAmount"] == 6422473.35
-    assert rec["raw"]["directExpenses"]["totalAmount"] == 630.0
-    assert rec["raw"]["indirectExpenses"]["totalAmount"] == 14592.48
-    assert rec["raw"]["indirectIncomes"]["totalAmount"] == 45325.0
-    assert rec["raw"]["plSummary"]["grossProfit"] == 860941.29
+    assert "raw" not in rec
+    assert "reportingSummary" not in rec
+    assert "purchaseAccounts" not in rec
+    assert "salesAccounts" not in rec
+    assert "plAccounts" not in rec
+    assert rec["voucher"]["group"] == "Sales Accounts"
 
 
 def test_custom_voucher_types_mapped_to_pl_groups():
@@ -356,17 +343,15 @@ def test_custom_voucher_types_mapped_to_pl_groups():
     sent_records = call_args[1]["json"]["records"]
 
     # Verify Sales Quotation is mapped to Sales Accounts
-    assert sent_records[0]["voucherType"] == "Sales Quotation"
-    assert sent_records[0]["voucherGroup"] == "Sales Accounts"
-    assert sent_records[0]["raw"]["voucherGroup"] == "Sales Accounts"
+    assert sent_records[0]["voucher"]["type"] == "Sales Quotation"
+    assert sent_records[0]["voucher"]["group"] == "Sales Accounts"
+    assert "raw" not in sent_records[0]
 
     # Verify Expense Payment is mapped to Indirect Expenses
-    assert sent_records[1]["voucherType"] == "Payment"
-    assert sent_records[1]["voucherGroup"] == "Indirect Expenses"
-    assert sent_records[1]["raw"]["voucherGroup"] == "Indirect Expenses"
+    assert sent_records[1]["voucher"]["type"] == "Payment"
+    assert sent_records[1]["voucher"]["group"] == "Indirect Expenses"
 
     # Verify Material Inward is mapped to Purchase Accounts
-    assert sent_records[2]["voucherType"] == "Material Inward"
-    assert sent_records[2]["voucherGroup"] == "Purchase Accounts"
-    assert sent_records[2]["raw"]["voucherGroup"] == "Purchase Accounts"
+    assert sent_records[2]["voucher"]["type"] == "Material Inward"
+    assert sent_records[2]["voucher"]["group"] == "Purchase Accounts"
 

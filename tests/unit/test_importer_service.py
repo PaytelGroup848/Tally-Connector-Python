@@ -977,6 +977,100 @@ class TestImporterServiceUnit(unittest.TestCase):
         self.assertEqual(parent_map.get("Bank of India"), "Bank Accounts")
         self.assertEqual(parent_map.get("Packing Charges"), "Indirect Expenses")
 
+    def test_37_web_no_gst_does_not_auto_add_tax_even_with_item_gst_rate(self):
+        """
+        Regression test for live client bug: when Web sends an invoice WITHOUT GST
+        (taxes=0, item taxAmount=0, or grandTotal == subTotal + otherLedgers),
+        Connector must NOT auto-calculate GST from item catalog gstRate.
+        """
+        import xml.etree.ElementTree as ET
+
+        # 1. Explicit taxes=0 and taxAmount=0 with item gstRate=18
+        payload_zero = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Sales",
+            "partyLedger": "Local Buyer",
+            "items": [
+                {
+                    "itemName": "Bottle",
+                    "quantity": 10,
+                    "rate": 100.0,
+                    "amount": 1000.0,
+                    "gstRate": 18,
+                    "taxableValue": 1000.0,
+                    "taxAmount": 0,
+                }
+            ],
+            "ledgers": [],
+            "subTotal": 1000.0,
+            "taxes": 0,
+            "grandTotal": 1000.0,
+        }
+        xml_zero = build_voucher_import_xml(payload_zero)
+        self.assertNotIn("CGST", xml_zero)
+        self.assertNotIn("SGST", xml_zero)
+        self.assertNotIn("IGST", xml_zero)
+        self.assertIn("<AMOUNT>-1000.00</AMOUNT>", xml_zero)
+        self.assertEqual(payload_zero.get("_calculated_tax_entries"), [])
+
+        # 2. taxes omitted, but grandTotal equals pre-tax subtotal + other ledger (still NO GST!)
+        payload_other_no_tax = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Sales",
+            "partyLedger": "Local Buyer",
+            "items": [{"itemName": "Bottle", "quantity": 10, "rate": 100.0, "amount": 1000.0, "gstRate": 18}],
+            "ledgers": [{"ledgerName": "Freight", "category": "other", "effect": "add", "amount": 50.0}],
+            "subTotal": 1000.0,
+            "grandTotal": 1050.0,
+        }
+        xml_other = build_voucher_import_xml(payload_other_no_tax)
+        self.assertNotIn("CGST", xml_other)
+        self.assertNotIn("SGST", xml_other)
+        self.assertIn("<AMOUNT>-1050.00</AMOUNT>", xml_other)
+        root = ET.fromstring(xml_other)
+        ledger_sum = sum(float(n.findtext("AMOUNT")) for n in root.findall(".//VOUCHER/LEDGERENTRIES.LIST"))
+        inv_sum = sum(float(n.findtext("AMOUNT")) for n in root.findall(".//VOUCHER/INVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST"))
+        self.assertAlmostEqual(ledger_sum + inv_sum, 0.0, places=2)
+
+    def test_38_web_tax_inclusive_item_with_gst_uses_taxable_value(self):
+        """Tax-inclusive item with Web GST taxes/ledgers must use taxableValue so GST is never double-counted."""
+        import xml.etree.ElementTree as ET
+
+        payload = {
+            "company_name": "Haryana Manufacturer",
+            "company_state": "Haryana",
+            "party_state": "Haryana",
+            "voucherType": "Sales",
+            "partyLedger": "Local Buyer",
+            "items": [
+                {
+                    "itemName": "Inclusive Item",
+                    "quantity": 1,
+                    "rate": 1000.0,
+                    "amount": 1180.0,
+                    "taxableValue": 1000.0,
+                    "taxAmount": 180.0,
+                    "gstRate": 18,
+                    "taxInclusive": True,
+                    "taxMode": "included",
+                }
+            ],
+            "subTotal": 1000.0,
+            "taxes": 180.0,
+            "grandTotal": 1180.0,
+        }
+        xml = build_voucher_import_xml(payload)
+        self.assertIn("<AMOUNT>-1180.00</AMOUNT>", xml)
+        self.assertNotIn("-1360.00", xml)
+        root = ET.fromstring(xml)
+        ledger_sum = sum(float(n.findtext("AMOUNT")) for n in root.findall(".//VOUCHER/LEDGERENTRIES.LIST"))
+        inv_sum = sum(float(n.findtext("AMOUNT")) for n in root.findall(".//VOUCHER/INVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST"))
+        self.assertAlmostEqual(ledger_sum + inv_sum, 0.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

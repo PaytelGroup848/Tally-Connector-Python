@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from typing import Any, Callable, Coroutine, TypeVar
 
 T = TypeVar("T")
@@ -21,7 +22,9 @@ def run_async_tally_task(
             client = getattr(getattr(importer_service, "tally_importer", None), "client", None)
             aclose_fn = getattr(client, "aclose_current_loop", None)
             if callable(aclose_fn):
-                loop.run_until_complete(aclose_fn())
+                close_res = aclose_fn()
+                if inspect.isawaitable(close_res):
+                    loop.run_until_complete(close_res)
         except Exception:
             pass
         try:

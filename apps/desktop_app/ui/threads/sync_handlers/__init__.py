@@ -12,7 +12,7 @@ from apps.desktop_app.ui.threads.sync_handlers.master_syncer import (
 from apps.desktop_app.ui.threads.sync_handlers.ledger_syncer import sync_ledgers
 from apps.desktop_app.ui.threads.sync_handlers.stock_syncer import sync_stock_items
 from apps.desktop_app.ui.threads.sync_handlers.voucher_syncer import sync_vouchers
-from apps.desktop_app.ui.threads.sync_handlers.cloud_push_syncer import push_cloud_sync
+from apps.desktop_app.ui.threads.sync_handlers.cloud_push_syncer import push_cloud_sync, CloudSyncSession
 from apps.desktop_app.ui.threads.sync_handlers.reconciliation_syncer import reconcile_pending_commands
 
 __all__ = [
@@ -27,5 +27,6 @@ __all__ = [
     "sync_stock_items",
     "sync_vouchers",
     "push_cloud_sync",
+    "CloudSyncSession",
     "reconcile_pending_commands",
 ]
