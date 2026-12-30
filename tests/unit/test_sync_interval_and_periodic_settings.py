@@ -93,7 +93,7 @@ def test_04_periodic_sync_worker_silently_idles_when_no_company_open(monkeypatch
 
 
 def test_05_refresh_sync_interval_live_timer_update():
-    from PySide6.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication
     from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen
 
     app = QApplication.instance() or QApplication([])

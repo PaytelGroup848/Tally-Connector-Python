@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import MagicMock
-from PySide6.QtWidgets import QApplication, QWidget
+from PyQt5.QtWidgets import QApplication, QWidget
 from apps.desktop_app.ui.widgets.sync_progress_dialog import SyncProgressDialog
 
 

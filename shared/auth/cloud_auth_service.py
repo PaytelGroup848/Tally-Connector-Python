@@ -34,6 +34,7 @@ class CloudAuthService:
         self._client: Optional[httpx.Client] = None
         self._thread_local = threading.local()
         self._all_clients: List[httpx.Client] = []
+        self._thread_clients: Dict[int, Tuple[threading.Thread, httpx.Client]] = {}
         self._client_lock = threading.Lock()
         self._refresh_lock = threading.Lock()
 
@@ -42,15 +43,65 @@ class CloudAuthService:
         self._command_client = CloudCommandClient(self)
 
         self.load_session()
+
+    def _get_thread_clients_map(self) -> Dict[int, Tuple[threading.Thread, httpx.Client]]:
+        thread_clients = getattr(self, "_thread_clients", None)
+        if thread_clients is None:
+            thread_clients = {}
+            self._thread_clients = thread_clients
+        return thread_clients
+
+    def _prune_dead_thread_clients_locked(self) -> None:
+        thread_clients = self._get_thread_clients_map()
+        dead_clients: List[httpx.Client] = []
+        dead_keys: List[int] = []
+        for tid, (thr, cli) in thread_clients.items():
+            if not thr.is_alive():
+                dead_keys.append(tid)
+                dead_clients.append(cli)
+        for tid in dead_keys:
+            thread_clients.pop(tid, None)
+        if dead_clients:
+            dead_set = set(dead_clients)
+            self._all_clients = [c for c in self._all_clients if c not in dead_set]
+        for cli in dead_clients:
+            if cli and not cli.is_closed:
+                try:
+                    cli.close()
+                except Exception:
+                    pass
+
+    def close_thread_client(self) -> None:
+        """Closes and unregisters the current thread's isolated httpx.Client."""
+        tid = threading.get_ident()
+        client = getattr(self._thread_local, "client", None)
+        self._thread_local.client = None
+        with self._client_lock:
+            thread_clients = self._get_thread_clients_map()
+            entry = thread_clients.pop(tid, None)
+            if entry is not None and client is None:
+                client = entry[1]
+            if client is not None:
+                self._all_clients = [c for c in self._all_clients if c is not client]
+        if client and not client.is_closed:
+            try:
+                client.close()
+            except Exception:
+                pass
+
     def _get_client(self, timeout: float = 30.0) -> httpx.Client:
         # Each worker thread gets its own isolated httpx.Client so concurrent syncs
         # never block or corrupt the heartbeat and command polling sockets.
         client = getattr(self._thread_local, "client", None)
         if client is None or client.is_closed:
+            curr_thread = threading.current_thread()
+            tid = threading.get_ident()
             client = httpx.Client(timeout=httpx.Timeout(timeout, connect=10.0), limits=self._limits)
             self._thread_local.client = client
             with self._client_lock:
+                self._prune_dead_thread_clients_locked()
                 self._all_clients.append(client)
+                self._get_thread_clients_map()[tid] = (curr_thread, client)
             # Also track on self._client for legacy callers/cleanup compatibility
             self._client = client
         return client
@@ -58,7 +109,12 @@ class CloudAuthService:
     def close(self) -> None:
         with self._client_lock:
             clients = list(self._all_clients)
+            thread_clients = self._get_thread_clients_map()
+            for _, cli in thread_clients.values():
+                if cli not in clients:
+                    clients.append(cli)
             self._all_clients.clear()
+            thread_clients.clear()
         if self._client and self._client not in clients:
             clients.append(self._client)
         for c in clients:
@@ -629,15 +685,26 @@ class CloudAuthService:
                     companies_list = data.get("companies") or []
 
                 if isinstance(companies_list, list):
-                    from shared.cloud.helpers import set_local_checkpoint
+                    from shared.cloud.helpers import get_local_checkpoint, set_local_checkpoint
                     for c in companies_list:
                         c_name = c.get("tallyCompanyName") or c.get("companyName") or c.get("name")
                         c_id = c.get("id") or c.get("_id")
                         if c_name or c_id:
+                            existing = get_local_checkpoint(c_id or c_name) or (
+                                get_local_checkpoint(c_name) if c_name else None
+                            )
+                            clean_cid = str(c_id or "")
+                            clean_cname = str(c_name or "")
+                            if (
+                                existing
+                                and str(existing.get("cloud_company_id") or "") == clean_cid
+                                and (not clean_cname or str(existing.get("company_name") or "") == clean_cname)
+                            ):
+                                continue
                             set_local_checkpoint(
                                 company_key=c_id or c_name,
-                                company_name=str(c_name or ""),
-                                cloud_company_id=str(c_id or "")
+                                company_name=clean_cname,
+                                cloud_company_id=clean_cid,
                             )
 
                     return True, companies_list

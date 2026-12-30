@@ -1,6 +1,6 @@
 
 
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel
+from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel
 
 class CtrlBooksFooter(QWidget):
     def __init__(self, phone: str = "+91 9311472357", email: str = "support@ctrlbooks.com", parent=None):

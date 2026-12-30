@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Tuple, Optional
 
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QThread, Signal
+from PyQt5.QtCore import QThread, pyqtSignal as Signal
 
 from shared.repositories.company_repository import (
     get_all_company_configs,
@@ -65,7 +65,18 @@ logger = get_logger("app.threads.sync_worker")
 # Per-company monotonic timestamp of last full Master/Ledger/Stock/P&L extraction
 # so idle periodic auto-sync ticks do not hammer Tally with redundant heavy XML reports every 60s.
 _LAST_FULL_MASTER_SYNC_AT: Dict[str, float] = {}
-PERIODIC_MASTER_REFRESH_SECONDS = 300.0
+PERIODIC_MASTER_REFRESH_SECONDS = 1800.0
+LOW_RAM_PERIODIC_MASTER_REFRESH_SECONDS = 3600.0
+
+
+def _get_periodic_master_refresh_seconds() -> float:
+    try:
+        from shared.connection_config import is_low_ram_system
+        if is_low_ram_system():
+            return max(PERIODIC_MASTER_REFRESH_SECONDS, LOW_RAM_PERIODIC_MASTER_REFRESH_SECONDS)
+    except Exception:
+        pass
+    return PERIODIC_MASTER_REFRESH_SECONDS
 
 
 def clear_periodic_master_sync_cache() -> None:
@@ -226,12 +237,15 @@ class BackgroundSyncWorker(QThread):
     def _discover_tally_ports(self) -> int:
 
         from shared.connection_config import resolve_active_tally_port
+        from shared.tally_lock import record_active_tally_target
 
         active_host, active_port = resolve_active_tally_port()
 
         self.tally_host = active_host
 
         self.tally_port = active_port
+
+        record_active_tally_target(active_host, active_port)
 
         return active_port
 
@@ -699,14 +713,27 @@ class BackgroundSyncWorker(QThread):
 
             if is_idle_periodic_mode:
                 last_master_ts = _LAST_FULL_MASTER_SYNC_AT.get(comp_throttle_key, 0.0)
-                masters_cooldown_elapsed = (time.monotonic() - last_master_ts) >= PERIODIC_MASTER_REFRESH_SECONDS
+                masters_cooldown_elapsed = (time.monotonic() - last_master_ts) >= _get_periodic_master_refresh_seconds()
                 masters_pushed = {"done": False, "failed": False, "err": ""}
+                masters_skipped_in_periodic = False
 
                 def _prepare_periodic_session_and_masters() -> bool:
-                    nonlocal max_ledger_alter, max_stock_alter, total_ledger_count, total_item_count
+                    nonlocal max_ledger_alter, max_stock_alter, total_ledger_count, total_item_count, masters_skipped_in_periodic
                     if masters_pushed["done"]:
                         return not masters_pushed["failed"]
                     masters_pushed["done"] = True
+                    # For incremental periodic ticks inside the master refresh cooldown, push only delta vouchers
+                    # instead of stalling Tally with full un-chunked Ledger, StockItem, and P&L extractions.
+                    if is_incremental and not masters_cooldown_elapsed:
+                        masters_skipped_in_periodic = True
+                        ok_start, err_start = session.ensure_started(
+                            last_alter_id=from_alter_id or 0,
+                        )
+                        if not ok_start:
+                            masters_pushed["failed"] = True
+                            masters_pushed["err"] = err_start
+                            return False
+                        return True
                     self.progress_changed.emit(base_pct + 50, f"[{idx}/{total_companies}] Extracting '{tally_c_name}' Masters & Balances...")
                     self._sync_groups(tally_c_name, tally_port, now_iso, org_oid, c_oid)
                     self._sync_godowns(tally_c_name, tally_port, now_iso, org_oid, c_oid)
@@ -807,6 +834,8 @@ class BackgroundSyncWorker(QThread):
                 last_alter_id = max(max_ledger_alter, max_stock_alter, max_voucher_alter, from_alter_id or 0)
                 if skipped_heavy_masters and total_voucher_count == 0:
                     if max_voucher_alter > (from_alter_id or 0):
+                        if self._is_cancelled:
+                            return False, "Cancelled"
                         from shared.cloud.helpers import set_local_checkpoint
                         set_local_checkpoint(
                             company_key=cloud_cid or c_name,
@@ -954,11 +983,25 @@ class BackgroundSyncWorker(QThread):
                 except Exception:
                     pass
 
+            if is_idle_periodic_mode and total_ledger_count == 0 and total_item_count == 0:
+                prev_stats = (local_cp or {}).get("stats") if isinstance(local_cp, dict) else None
+                if isinstance(prev_stats, dict):
+                    total_ledger_count = int(prev_stats.get("ledgers") or 0)
+                    total_item_count = int(prev_stats.get("items") or 0)
+                    if is_incremental and int(prev_stats.get("vouchers") or 0) > total_voucher_count:
+                        total_voucher_count = int(prev_stats.get("vouchers") or 0)
+
             stats_dict = {
                 "ledgers": total_ledger_count,
                 "vouchers": total_voucher_count,
                 "items": total_item_count,
             }
+
+            if self._is_cancelled:
+                return False, "Cancelled"
+
+            from shared.tally_lock import clear_tally_cooldown
+            clear_tally_cooldown(self.tally_host, tally_port)
 
             from shared.cloud.helpers import set_local_checkpoint
 
@@ -1211,6 +1254,14 @@ class BackgroundSyncWorker(QThread):
 
 
             tally_port = self._discover_tally_ports()
+
+            if getattr(self, "is_periodic", False):
+                from shared.tally_lock import is_tally_in_cooldown
+                if is_tally_in_cooldown(self.tally_host, tally_port):
+                    logger.info(
+                        f"Periodic sync skipped for {self.tally_host}:{tally_port}: Tally is in post-timeout cooldown."
+                    )
+                    return
 
             open_companies = self._get_open_tally_companies(tally_port)
 
@@ -1472,8 +1523,10 @@ class BackgroundSyncWorker(QThread):
             self.sync_failed.emit(f"Sync failed: {exc}")
 
         finally:
-
+            try:
+                self.tally_client.close()
+            except Exception:
+                pass
             from shared.memory_trim import trim_process_memory
-
             trim_process_memory(empty_working_set=True)
 

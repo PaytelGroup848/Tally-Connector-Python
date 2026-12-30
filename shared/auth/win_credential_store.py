@@ -203,8 +203,6 @@ def load_persisted_session() -> Optional[Dict[str, Any]]:
     except Exception as exc:
         logger.warning(f"Failed to decode session payload from Windows Credential Manager: {exc}")
         return None
-
-
 def clear_persisted_session() -> bool:
     """Clears the session from Windows Credential Manager on logout."""
     ok = win_cred_delete(CRED_TARGET_NAME)

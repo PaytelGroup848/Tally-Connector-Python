@@ -5,7 +5,7 @@ Unit tests for Desktop Application UI Components & Widgets.
 import sys
 import unittest
 from unittest.mock import MagicMock, patch
-from PySide6.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication
 
 from apps.desktop_app.ui.widgets.lk_header import CtrlBooksHeader
 from apps.desktop_app.ui.widgets.live_log_viewer import LiveLogViewerWidget
@@ -40,9 +40,9 @@ class TestUIComponentsUnit(unittest.TestCase):
         viewer.clear_logs()
         self.assertEqual(viewer.log_display.toPlainText(), "")
 
-    @patch("PySide6.QtWidgets.QMessageBox.question")
+    @patch("PyQt5.QtWidgets.QMessageBox.question")
     def test_04_tray_exit_confirmation(self, mock_question):
-        from PySide6.QtWidgets import QMessageBox
+        from PyQt5.QtWidgets import QMessageBox
         mock_question.return_value = QMessageBox.Yes
 
         tray = ConnectorSystemTray()
@@ -113,7 +113,7 @@ class TestUIComponentsUnit(unittest.TestCase):
     def test_11_toast_notification_positioned_at_bottom_right(self):
         """Verifies ToastNotification positions in the bottom-right quadrant of the screen."""
         from apps.desktop_app.ui.widgets.toast import ToastNotification
-        from PySide6.QtGui import QGuiApplication
+        from PyQt5.QtGui import QGuiApplication
 
         toast_success = ToastNotification("Data synced successfully!", "success")
         toast_success.show()

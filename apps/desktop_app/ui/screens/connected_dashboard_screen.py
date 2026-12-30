@@ -3,11 +3,10 @@
 from typing import Optional, Dict, Any, List, Tuple
 import xml.etree.ElementTree as ET
 import logging
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QProgressBar, QScrollArea, QMenu
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QProgressBar, QScrollArea, QMenu, QAction
 )
-from PySide6.QtGui import QAction
-from PySide6.QtCore import Signal, QTimer, Qt
+from PyQt5.QtCore import pyqtSignal as Signal, QTimer, Qt
 from apps.desktop_app.ui.widgets.lk_header import CtrlBooksHeader
 from apps.desktop_app.ui.widgets.lk_footer import CtrlBooksFooter
 from apps.desktop_app.ui.threads.sync_worker import BackgroundSyncWorker
@@ -37,13 +36,15 @@ class ConnectedDashboardScreen(QWidget):
         super().__init__(parent)
         self.active_source_filter = "TALLY"
         self._active_workers = []
+        self._draining_workers = []
         self._is_fetching_companies = False
         self._version_checked = False
+        self._initial_companies_loaded = False
         self.companies_fetched.connect(self._on_companies_fetched)
         self.init_ui()
         self.auto_timer = QTimer(self)
-        self.auto_timer.timeout.connect(self.load_live_companies)
-        self.auto_timer.start(60000)
+        self.auto_timer.timeout.connect(self._on_auto_refresh_timer)
+        self.auto_timer.start(300000)
 
         # Periodic background auto-sync timer (respects Sync Interval Frequency setting)
         self.periodic_sync_timer = QTimer(self)
@@ -59,6 +60,9 @@ class ConnectedDashboardScreen(QWidget):
         super().showEvent(event)
         self.ensure_background_workers_running()
         self.refresh_sync_interval()
+        if not self._initial_companies_loaded:
+            self._initial_companies_loaded = True
+            self.load_live_companies()
 
     def ensure_background_workers_running(self):
         """Restarts dashboard timers and RemoteCommandWorker if stopped (e.g. after logout -> re-login)."""
@@ -70,7 +74,7 @@ class ConnectedDashboardScreen(QWidget):
             pass
 
         if hasattr(self, "auto_timer") and self.auto_timer and not self.auto_timer.isActive():
-            self.auto_timer.start(60000)
+            self.auto_timer.start(300000)
             self.load_live_companies()
 
         if hasattr(self, "periodic_sync_timer") and self.periodic_sync_timer and not self.periodic_sync_timer.isActive():
@@ -116,11 +120,42 @@ class ConnectedDashboardScreen(QWidget):
         except Exception as exc:
             logger.debug(f"Error configuring periodic sync timer: {exc}")
 
+    def _is_window_hidden_or_minimized(self) -> bool:
+        """Returns True when dashboard is hidden to system tray or minimized to Windows taskbar."""
+        if not self.isVisible():
+            return True
+        win = self.window()
+        if win is not None and win.isMinimized():
+            return True
+        return False
+
+    def _on_auto_refresh_timer(self):
+        """Skips background Tally Statistics polling while window is minimized/hidden to protect Tally UI."""
+        if self._is_window_hidden_or_minimized():
+            return
+        self.load_live_companies()
+
     def _on_periodic_sync_triggered(self):
         """Triggered automatically by periodic timer to sync data in background."""
-        if hasattr(self, "_active_workers") and any(w.isRunning() for w in self._active_workers):
-            logger.debug("Skipping periodic auto-sync: another sync worker is already running.")
+        try:
+            from shared.auth.cloud_auth_service import cloud_auth_service
+            if not cloud_auth_service.is_authenticated:
+                return
+        except Exception:
+            pass
+        if any(w.isRunning() for w in getattr(self, "_active_workers", [])) or any(
+            w.isRunning() for w in getattr(self, "_draining_workers", [])
+        ):
+            logger.debug("Skipping periodic auto-sync: another sync worker is already running or draining.")
             return
+        try:
+            from shared.connection_config import get_configured_host, get_configured_port
+            from shared.tally_lock import is_any_target_in_cooldown
+            if is_any_target_in_cooldown(get_configured_host(), get_configured_port()):
+                logger.info("Skipping periodic auto-sync: Tally is in post-timeout cooldown.")
+                return
+        except Exception:
+            pass
 
         logger.info("Periodic auto-sync triggered: syncing open companies in background...")
         if hasattr(self, "pill_sync_interval") and self.pill_sync_interval:
@@ -276,7 +311,6 @@ class ConnectedDashboardScreen(QWidget):
         layout.addWidget(insights_bar)
 
         layout.addWidget(CtrlBooksFooter())
-        self.load_live_companies()
 
     def _ensure_active_plan_for_sync(self, is_periodic: bool = False) -> bool:
         """Blocks Tally sync when plan or subscription is null/inactive and prompts user to buy a plan."""
@@ -343,11 +377,21 @@ class ConnectedDashboardScreen(QWidget):
         self.load_live_companies()
 
     def load_live_companies(self):
-        if hasattr(self, "_active_workers") and any(w.isRunning() for w in self._active_workers):
+        if any(w.isRunning() for w in getattr(self, "_active_workers", [])) or any(
+            w.isRunning() for w in getattr(self, "_draining_workers", [])
+        ):
             # Do not poll or interrupt Tally while a sync worker is actively querying Port 9000
             return
         if getattr(self, "_is_fetching_companies", False):
             return
+        try:
+            from shared.connection_config import get_configured_host, get_configured_port
+            from shared.tally_lock import is_any_target_in_cooldown
+            if is_any_target_in_cooldown(get_configured_host(), get_configured_port()):
+                logger.debug("Skipping company refresh: Tally is in post-timeout cooldown.")
+                return
+        except Exception:
+            pass
 
         self._is_fetching_companies = True
         if self.cards_layout.count() == 0:
@@ -365,6 +409,11 @@ class ConnectedDashboardScreen(QWidget):
                 logger.debug(f"Async company fetch error: {e}")
                 self.companies_fetched.emit([], [], False, 9000)
             finally:
+                try:
+                    from shared.auth.cloud_auth_service import cloud_auth_service
+                    cloud_auth_service.close_thread_client()
+                except Exception:
+                    pass
                 self._is_fetching_companies = False
 
         threading.Thread(target=_bg, daemon=True, name="CompanyFetchThread").start()
@@ -433,9 +482,6 @@ class ConnectedDashboardScreen(QWidget):
                 self.pill_conn_status.setStyleSheet("background-color: #ECFDF5; color: #065F46; font-size: 10px; font-weight: 700; padding: 3px 10px; border-radius: 10px; border: 1px solid #A7F3D0;")
                 self.pill_tally_ready.setText(f"🟢 Tally Ready: {tally_comps[0]['name']}")
                 self.header.update_connection_status(True, "Tally Prime", t_port)
-                if hasattr(self, "command_worker") and self.command_worker:
-                    import threading
-                    threading.Thread(target=self.command_worker._drain_pending_voucher_queue, daemon=True).start()
             else:
                 self.pill_conn_status.setText("🔴 Offline: Tally")
                 self.pill_conn_status.setStyleSheet("background-color: #FEF2F2; color: #991B1B; font-size: 10px; font-weight: 700; padding: 3px 10px; border-radius: 10px; border: 1px solid #FECACA;")
@@ -476,15 +522,24 @@ class ConnectedDashboardScreen(QWidget):
             self.command_worker.stop()
             self.command_worker.wait(1000)
 
-        # 2. Cancel and terminate any running background sync workers
+        # 2. Cancel running background sync workers cleanly without unsafe thread termination.
+        # Any worker still blocked on an in-flight Tally HTTP call is tracked in _draining_workers
+        # with UI updates detached until its socket finishes cleanly.
         if hasattr(self, "_active_workers"):
+            if not hasattr(self, "_draining_workers"):
+                self._draining_workers = []
             for w in list(self._active_workers):
                 try:
+                    setattr(w, "_ui_detached", True)
                     w.cancel()
                     w.wait(200)
+                    if w.isRunning() and w not in self._draining_workers:
+                        self._draining_workers.append(w)
                 except Exception:
                     pass
             self._active_workers.clear()
+        if hasattr(self, "_draining_workers"):
+            self._draining_workers = [w for w in self._draining_workers if w.isRunning()]
 
         # 3. Clean up all live company card UI widgets from dashboard layout
         if hasattr(self, "cards_layout") and self.cards_layout:
@@ -521,8 +576,8 @@ class ConnectedDashboardScreen(QWidget):
         """)
         card.setObjectName("CompanyCard")
 
-        from PySide6.QtWidgets import QGraphicsDropShadowEffect
-        from PySide6.QtGui import QColor
+        from PyQt5.QtWidgets import QGraphicsDropShadowEffect
+        from PyQt5.QtGui import QColor
         shadow = QGraphicsDropShadowEffect(card)
         shadow.setBlurRadius(14)
         shadow.setColor(QColor(15, 23, 42, 10))
@@ -745,6 +800,11 @@ class ConnectedDashboardScreen(QWidget):
             return
 
         self._active_workers = [w for w in self._active_workers if w.isRunning()]
+        self._draining_workers = [w for w in getattr(self, "_draining_workers", []) if w.isRunning()]
+
+        if is_periodic and any(w.isRunning() for w in self._draining_workers):
+            logger.debug("Skipping periodic auto-sync: previous cancelled sync worker is still draining.")
+            return
 
         # Check if an existing worker is already handling sync
         existing_worker = next((w for w in self._active_workers if w.isRunning() and (getattr(w, "target_company", "") == comp_name or not comp_name or not getattr(w, "target_company", ""))), None)
@@ -777,8 +837,8 @@ class ConnectedDashboardScreen(QWidget):
         s_lbl.setStyleSheet("font-size: 11px; color: #EAB308; font-weight: bold;")
         if card is not None:
             try:
-                import shiboken6
-                if shiboken6.isValid(card):
+                from PyQt5 import sip
+                if not sip.isdeleted(card):
                     c_lay = card.layout()
                     if c_lay is not None:
                         c_lay.addWidget(p_bar)
@@ -811,11 +871,19 @@ class ConnectedDashboardScreen(QWidget):
             except Exception as dlg_exc:
                 logger.debug(f"SyncProgressDialog open notice: {dlg_exc}")
 
-        worker.progress_changed.connect(lambda val, txt: self.safe_update_progress(p_bar, s_lbl, val, txt))
-        worker.company_synced.connect(self.on_company_synced_instant)
-        worker.sync_completed.connect(lambda msg, c=card: self.safe_sync_completed(s_lbl, msg, c))
-        worker.sync_failed.connect(lambda err: self.safe_sync_failed(s_lbl, err))
-        worker.finished.connect(lambda: self._on_worker_finished(worker))
+        worker.progress_changed.connect(
+            lambda val, txt, w=worker: None if getattr(w, "_ui_detached", False) else self.safe_update_progress(p_bar, s_lbl, val, txt)
+        )
+        worker.company_synced.connect(
+            lambda comp, st, w=worker: None if getattr(w, "_ui_detached", False) else self.on_company_synced_instant(comp, st)
+        )
+        worker.sync_completed.connect(
+            lambda msg, c=card, w=worker: None if getattr(w, "_ui_detached", False) else self.safe_sync_completed(s_lbl, msg, c)
+        )
+        worker.sync_failed.connect(
+            lambda err, w=worker: None if getattr(w, "_ui_detached", False) else self.safe_sync_failed(s_lbl, err)
+        )
+        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
         worker.start()
 
     def _on_worker_finished(self, worker):
@@ -823,18 +891,34 @@ class ConnectedDashboardScreen(QWidget):
             worker.wait(50)
             if worker in self._active_workers:
                 self._active_workers.remove(worker)
+            if hasattr(self, "_draining_workers") and worker in self._draining_workers:
+                self._draining_workers.remove(worker)
         except Exception:
             pass
 
+        still_busy = any(w.isRunning() for w in self._active_workers) or any(
+            w.isRunning() for w in getattr(self, "_draining_workers", [])
+        )
+        if still_busy:
+            return
+
+        if getattr(worker, "_ui_detached", False):
+            return
+
         # Resume background auto-timer once all sync workers have finished
         if hasattr(self, "auto_timer") and not self.auto_timer.isActive():
-            if not (hasattr(self, "_active_workers") and any(w.isRunning() for w in self._active_workers)):
-                self.auto_timer.start(60000)
+            try:
+                from shared.auth.cloud_auth_service import cloud_auth_service
+                if cloud_auth_service.is_authenticated:
+                    self.auto_timer.start(300000)
+            except Exception:
+                self.auto_timer.start(300000)
 
-        # Automatically trigger quick company list refresh so new companies / insights are synced
-        QTimer.singleShot(100, self.load_live_companies)
+        # Automatically trigger quick company list refresh when visible & not cancelled
+        if not getattr(worker, "_is_cancelled", False) and not self._is_window_hidden_or_minimized():
+            QTimer.singleShot(100, self.load_live_companies)
         from shared.memory_trim import trim_process_memory
-        trim_process_memory(empty_working_set=not self.isVisible())
+        trim_process_memory(empty_working_set=self._is_window_hidden_or_minimized())
 
     def safe_update_progress(self, p_bar: QProgressBar, s_lbl: QLabel, val: int, txt: str):
         try:

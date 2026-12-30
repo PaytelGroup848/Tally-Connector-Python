@@ -189,7 +189,7 @@ class TestMultiCompanyAndDeltaUnit(unittest.TestCase):
         self.assertEqual(helpers.get_data_path_conflicts(), [])
 
     def test_09_remove_company_stays_hidden_across_refresh_and_restores_on_reconnect(self):
-        from PySide6.QtWidgets import QApplication
+        from PyQt5.QtWidgets import QApplication
         from shared.repositories.company_repository import (
             get_all_company_configs,
             hide_company_from_dashboard,

@@ -22,11 +22,21 @@ CONFIG_FILE = _get_writable_data_file("connection_config.json")
 DEFAULT_CONFIG: Dict[str, Any] = {
     "tally_host": "127.0.0.1",
     "tally_port": 9000,
-    "sync_interval_minutes": "1 min",
+    "sync_interval_minutes": "5 mins",
     "auto_connect": False,
     "start_with_windows": True,
     "manual_port_default_migrated": True,
 }
+
+
+def is_low_ram_system(threshold_gb: float = 4.5) -> bool:
+    """Returns True when total physical RAM is at or below threshold_gb (e.g. 4 GB PCs)."""
+    try:
+        import psutil
+        total_bytes = int(psutil.virtual_memory().total or 0)
+        return 0 < total_bytes <= int(threshold_gb * 1024 * 1024 * 1024)
+    except Exception:
+        return False
 
 def parse_interval_to_ms(interval_val: Any) -> int:
     """
@@ -73,6 +83,8 @@ def parse_interval_to_ms(interval_val: Any) -> int:
 def load_connection_config() -> Dict[str, Any]:
     """Loads saved connection config from disk, falling back to defaults."""
     config = dict(DEFAULT_CONFIG)
+    if not CONFIG_FILE.exists() and is_low_ram_system():
+        config["sync_interval_minutes"] = "15 mins"
     if CONFIG_FILE.exists():
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -206,19 +218,27 @@ def test_tally_port(host: str = "127.0.0.1", port: Optional[int] = None, timeout
     except Exception as exc:
         return False, [], f"Socket error: {exc}"
 
-    # 2. TDL XML Collection request
+    # 2. TDL XML Collection request (serialized with _TALLY_LOCK so probes never collide with active sync)
     try:
         import httpx
         from apps.backend.adapters.tally.request_builder import build_company_list_xml
         from apps.backend.adapters.tally.response_parser import parse_company_list
+        from shared.tally_lock import get_tally_lock
 
         xml_req = build_company_list_xml()
-        h_res = httpx.post(
-            f"http://{clean_host}:{port_num}/",
-            content=xml_req,
-            headers={"Content-Type": "text/xml"},
-            timeout=timeout,
-        )
+        lock = get_tally_lock()
+        acquired = lock.acquire(timeout=min(max(float(timeout), 0.5), 1.5))
+        if not acquired:
+            return False, [], f"Port {port_num} is busy with another Tally request"
+        try:
+            with httpx.Client(timeout=timeout) as probe_client:
+                h_res = probe_client.post(
+                    f"http://{clean_host}:{port_num}/",
+                    content=xml_req,
+                    headers={"Content-Type": "text/xml"},
+                )
+        finally:
+            lock.release()
         if h_res.status_code == 200 and h_res.text:
             raw_text = h_res.text.strip()
             lower_text = raw_text.lower()
@@ -379,6 +399,11 @@ def resolve_active_tally_port(
         if is_socket_open(cfg_host, p):
             ok, comps, _ = test_tally_port(cfg_host, p, timeout=2.5)
             if ok:
+                try:
+                    from shared.tally_lock import record_active_tally_target
+                    record_active_tally_target(cfg_host, p)
+                except Exception:
+                    pass
                 if comps:
                     logger.info(f"Dynamically discovered active Tally Prime on port {p} ({len(comps)} companies open: {comps})")
                     try:
@@ -390,6 +415,11 @@ def resolve_active_tally_port(
                     verified_fallback_port = p
 
     if verified_fallback_port is not None:
+        try:
+            from shared.tally_lock import record_active_tally_target
+            record_active_tally_target(cfg_host, verified_fallback_port)
+        except Exception:
+            pass
         return cfg_host, verified_fallback_port
 
     # If no candidate responded with verified XML, return user's configured/preferred port safely

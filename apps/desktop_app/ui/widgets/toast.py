@@ -6,9 +6,9 @@ Always positioned at the bottom-right corner of the active screen.
 """
 
 from typing import List, Optional
-from PySide6.QtWidgets import QWidget, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QGraphicsDropShadowEffect
-from PySide6.QtGui import QGuiApplication, QColor, QFontMetrics
-from PySide6.QtCore import Qt, QTimer
+from PyQt5.QtWidgets import QWidget, QFrame, QHBoxLayout, QVBoxLayout, QLabel, QGraphicsDropShadowEffect
+from PyQt5.QtGui import QGuiApplication, QColor, QFontMetrics
+from PyQt5.QtCore import Qt, QTimer
 from apps.desktop_app.styles.colors import Colors
 
 _active_toasts: List["ToastNotification"] = []

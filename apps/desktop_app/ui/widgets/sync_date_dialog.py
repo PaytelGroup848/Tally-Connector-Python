@@ -7,12 +7,12 @@ Supports quick FY presets (e.g. FY 2024-25, FY 2025-26, All Time) as well as cus
 
 from typing import Optional, Tuple
 from datetime import datetime
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QDateEdit, QFrame, QGraphicsDropShadowEffect
 )
-from PySide6.QtCore import Qt, QDate
-from PySide6.QtGui import QColor
+from PyQt5.QtCore import Qt, QDate
+from PyQt5.QtGui import QColor
 
 from apps.desktop_app.ui.asset_helper import create_tally_logo_label, get_dropdown_stylesheet
 

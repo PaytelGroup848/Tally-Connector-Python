@@ -1,11 +1,11 @@
 
 
 from typing import Optional
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QCheckBox, QProgressBar, QComboBox, QFrame, QGraphicsDropShadowEffect
 )
-from PySide6.QtCore import Signal, Qt, QThread
-from PySide6.QtGui import QColor
+from PyQt5.QtCore import pyqtSignal as Signal, Qt, QThread
+from PyQt5.QtGui import QColor
 from apps.desktop_app.ui.asset_helper import get_dropdown_stylesheet
 from apps.desktop_app.ui.widgets.lk_header import CtrlBooksHeader
 from apps.desktop_app.ui.widgets.lk_footer import CtrlBooksFooter
@@ -461,7 +461,7 @@ class ConnectionSettingsScreen(QWidget):
             launched = updater_service.install_and_restart(dest_path)
             if launched:
                 import os
-                from PySide6.QtWidgets import QApplication
+                from PyQt5.QtWidgets import QApplication
                 QApplication.quit()
                 os._exit(0)
         else:

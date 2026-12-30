@@ -4,7 +4,7 @@ Unit tests for Software-Specific Source Filtering (Tally vs BUSY).
 
 import sys
 import unittest
-from PySide6.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication
 
 from apps.desktop_app.ui.screens.connection_probe_screen import ConnectionProbeScreen
 from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen

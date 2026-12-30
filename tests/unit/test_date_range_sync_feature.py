@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import MagicMock
-from PySide6.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication
 import sys
 
 from shared.cloud.helpers import (
@@ -58,7 +58,7 @@ def test_03_date_change_resets_voucher_alter_id():
 
 
 def test_04_sync_date_dialog_presets(qapp):
-    from PySide6.QtCore import QDate
+    from PyQt5.QtCore import QDate
     from apps.desktop_app.ui.widgets.sync_date_dialog import SyncDateDialog
 
     # Default when no initial dates are provided must be the current Indian Financial Year

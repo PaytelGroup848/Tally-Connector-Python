@@ -51,7 +51,7 @@ def main():
 
     import json
     v_file = ROOT / "version.json"
-    ver = "1.0.8"
+    ver = "1.0.9"
     if v_file.exists():
         try:
             ver = json.loads(v_file.read_text()).get("version", ver)

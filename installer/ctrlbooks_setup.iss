@@ -9,7 +9,7 @@
 ; =====================================================================
 
 #define MyAppName "CtrlBooks"
-#define MyAppVersion "1.0.8"
+#define MyAppVersion "1.0.9"
 #define MyAppPublisher "CtrlBooks"
 #define MyAppURL "https://ctrlbooks.com"
 #define MyAppExeName "ctrlbooks.exe"
@@ -53,6 +53,9 @@ Name: "{app}\data"; Permissions: users-modify
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\_internal\bson"
 Type: files; Name: "{app}\_internal\_cbson*.*"
+Type: filesandordirs; Name: "{app}\_internal\PySide6"
+Type: filesandordirs; Name: "{app}\_internal\shiboken6"
+Type: files; Name: "{app}\_internal\Qt6*.dll"
 
 [Files]
 Source: "..\dist\ctrlbooks\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

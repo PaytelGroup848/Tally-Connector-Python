@@ -1,11 +1,11 @@
 {
-  "version": "1.0.8",
-  "latestVersion": "1.0.8",
-  "latest_version": "1.0.8",
+  "version": "1.0.9",
+  "latestVersion": "1.0.9",
+  "latest_version": "1.0.9",
   "minVersion": "1.0.7",
-  "releaseNotes": "CtrlBooks Release v1.0.8 - Bounded Tally voucher sync with run-start ALTERID watermark, FY-isolated checkpoints, and exact web no-GST / tax-inclusive voucher calculation preservation.",
-  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.8.exe",
-  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.8.exe",
-  "sha256": "ac16bc94dc3398c2ca99f44d27d4dca92f0d3d08330056adb80bbcf6b49f64fc",
+  "releaseNotes": "CtrlBooks Release v1.0.9 - Positive Stock Item valuation fix, 4 GB low-RAM & Tally cooldown protection, taskbar/tray polling optimization, and HTTP client lifecycle hardening.",
+  "downloadUrl": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.9.exe",
+  "download_url": "http://191.44.87.205:8000/downloads/CtrlBooks_Setup_v1.0.9.exe",
+  "sha256": "28729d7272c5dd306b9ff6d01760afff2ab94368d40e6189e027ad83d5c26dca",
   "mandatory": false
 }

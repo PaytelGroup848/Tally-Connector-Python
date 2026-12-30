@@ -1,10 +1,10 @@
 import logging
 from datetime import datetime
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QComboBox, QCheckBox
 )
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QTextCursor, QFont, QGuiApplication
+from PyQt5.QtCore import QObject, pyqtSignal as Signal
+from PyQt5.QtGui import QTextCursor, QFont, QGuiApplication
 
 class QtLogEmitter(QObject):
     log_emitted = Signal(str, str, str)

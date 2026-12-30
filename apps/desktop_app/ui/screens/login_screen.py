@@ -1,9 +1,9 @@
 
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QFrame, QStackedWidget, QGraphicsDropShadowEffect, QSizePolicy
 )
-from PySide6.QtCore import Signal, Qt
-from PySide6.QtGui import QColor
+from PyQt5.QtCore import pyqtSignal as Signal, Qt
+from PyQt5.QtGui import QColor
 
 from apps.desktop_app.ui.widgets.lk_footer import CtrlBooksFooter
 from shared.auth.cloud_auth_service import cloud_auth_service
@@ -73,7 +73,7 @@ class LoginScreen(QWidget):
         emblem_box = QHBoxLayout()
         logo_lbl = QLabel()
         logo_lbl.setStyleSheet("background: transparent; border: none;")
-        from PySide6.QtGui import QPixmap
+        from PyQt5.QtGui import QPixmap
         from apps.desktop_app.ui.asset_helper import get_asset_path
         logo_path = get_asset_path("ctrlbooks_logo.png")
         if logo_path.exists():

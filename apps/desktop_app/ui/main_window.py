@@ -1,9 +1,9 @@
 
 
 from pathlib import Path
-from PySide6.QtWidgets import QMainWindow, QStackedWidget, QSystemTrayIcon, QApplication, QMessageBox
-from PySide6.QtCore import QTimer, QUrl, QThread, Signal, Qt
-from PySide6.QtGui import QDesktopServices, QIcon
+from PyQt5.QtWidgets import QMainWindow, QStackedWidget, QSystemTrayIcon, QApplication, QMessageBox
+from PyQt5.QtCore import QEvent, QTimer, QUrl, QThread, pyqtSignal as Signal, Qt
+from PyQt5.QtGui import QDesktopServices, QIcon
 
 from apps.desktop_app.ui.screens.login_screen import LoginScreen
 from apps.desktop_app.ui.screens.connection_probe_screen import ConnectionProbeScreen
@@ -380,9 +380,27 @@ class ConnectorMainWindow(QMainWindow):
         finally:
             self.update_dialog = None
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event is not None and event.type() == QEvent.Type.WindowStateChange:
+            was_minimized = bool(event.oldState() & Qt.WindowState.WindowMinimized)
+            if was_minimized and not self.isMinimized():
+                if (
+                    hasattr(self, "stack")
+                    and hasattr(self, "sc_dash")
+                    and self.stack.currentWidget() is self.sc_dash
+                ):
+                    self.sc_dash.load_live_companies()
+
     def restore_window(self):
         self.showNormal()
         self.activateWindow()
+        if (
+            hasattr(self, "stack")
+            and hasattr(self, "sc_dash")
+            and self.stack.currentWidget() is self.sc_dash
+        ):
+            self.sc_dash.load_live_companies()
 
     def trigger_sync_now(self):
         from shared.auth.cloud_auth_service import cloud_auth_service

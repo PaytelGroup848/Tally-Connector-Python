@@ -162,22 +162,39 @@ def upsert_company_config(
     status: str = "CONNECTED",
     organization_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Inserts or updates a company configuration record in local checkpoints."""
+    """Inserts or updates a company configuration record in local checkpoints without redundant disk writes."""
     with _CHECKPOINT_LOCK:
-        set_local_checkpoint(
-            company_key=company_name,
-            status=status,
-            company_name=company_name,
-        )
         all_cps = get_all_local_checkpoints()
-        cp: Dict[str, Any] = dict(get_local_checkpoint(company_name) or {})
+        existing = get_local_checkpoint(company_name)
+        cp: Dict[str, Any] = dict(existing or {})
+        norm_source = source_type.upper() if source_type else str(cp.get("source_type") or "TALLY").upper()
+
+        is_existing_entry = existing is not None and company_name in all_cps
+        unchanged = (
+            is_existing_entry
+            and (not company_guid or cp.get("company_guid") == company_guid)
+            and (not financial_year_from or cp.get("financial_year_from") == financial_year_from)
+            and str(cp.get("source_type") or "").upper() == norm_source
+            and str(cp.get("company_name") or "") == company_name
+            and "is_sync_enabled" in cp
+        )
+        if unchanged:
+            return {"company_name": company_name, "is_sync_enabled": bool(cp.get("is_sync_enabled", True))}
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cp.setdefault("status", status)
+        if not cp.get("status"):
+            cp["status"] = status
+        cp["company_name"] = company_name
+        cp["updated_at"] = now_iso
         if company_guid:
             cp["company_guid"] = company_guid
         if financial_year_from:
             cp["financial_year_from"] = financial_year_from
         if source_type:
-            cp["source_type"] = source_type.upper()
+            cp["source_type"] = norm_source
         cp.setdefault("is_sync_enabled", True)
+        cp.setdefault("last_alter_id", 0)
         all_cps[company_name] = cp
         if cp.get("cloud_company_id"):
             all_cps[str(cp["cloud_company_id"])] = cp

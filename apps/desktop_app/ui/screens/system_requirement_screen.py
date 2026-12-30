@@ -1,10 +1,10 @@
 import platform
 import psutil
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton, QMessageBox, QGraphicsDropShadowEffect
 )
-from PySide6.QtCore import Signal, Qt
-from PySide6.QtGui import QColor, QCursor
+from PyQt5.QtCore import pyqtSignal as Signal, Qt
+from PyQt5.QtGui import QColor, QCursor
 from apps.desktop_app.ui.widgets.lk_header import CtrlBooksHeader
 from apps.desktop_app.ui.widgets.lk_footer import CtrlBooksFooter
 

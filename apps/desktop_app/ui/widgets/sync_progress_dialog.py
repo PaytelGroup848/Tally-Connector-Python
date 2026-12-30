@@ -7,12 +7,12 @@ Counts percentage smoothly 1% by 1% and updates live extraction steps.
 """
 
 from typing import Optional
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar,
     QPushButton, QFrame, QGraphicsDropShadowEffect, QGraphicsBlurEffect
 )
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal as Signal
+from PyQt5.QtGui import QColor, QFont
 
 
 class SyncProgressDialog(QDialog):
@@ -94,7 +94,7 @@ class SyncProgressDialog(QDialog):
                 y = geo.y() + (geo.height() - self.height()) // 2
                 self.move(max(20, x), max(20, y))
             else:
-                from PySide6.QtGui import QGuiApplication
+                from PyQt5.QtGui import QGuiApplication
                 screen = QGuiApplication.primaryScreen()
                 if screen:
                     screen_geo = screen.availableGeometry()

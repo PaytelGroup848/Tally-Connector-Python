@@ -104,7 +104,7 @@ def test_04_expired_or_cancelled_subscription_blocks_sync():
 
 
 def test_05_plan_required_dialog_english_ui_and_url():
-    from PySide6.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication
     from apps.desktop_app.ui.widgets.plan_required_dialog import PlanRequiredDialog, PLAN_PURCHASE_URL
 
     _ = QApplication.instance() or QApplication([])
@@ -113,7 +113,7 @@ def test_05_plan_required_dialog_english_ui_and_url():
     assert "https://ctrlbooks.com/" in dlg.url_link.text()
     assert "Buy Plan Now" in dlg.btn_buy_plan.text()
 
-    with patch("PySide6.QtGui.QDesktopServices.openUrl") as mock_open:
+    with patch("PyQt5.QtGui.QDesktopServices.openUrl") as mock_open:
         dlg.open_purchase_portal()
         assert mock_open.called
         opened_url = mock_open.call_args.args[0].toString()
@@ -121,7 +121,7 @@ def test_05_plan_required_dialog_english_ui_and_url():
 
 
 def test_06_login_and_dashboard_block_sync_and_open_popup_when_no_plan():
-    from PySide6.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication
     from apps.desktop_app.ui.screens.login_screen import LoginScreen
     from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen
     from apps.desktop_app.ui.threads.sync_worker import BackgroundSyncWorker

@@ -174,7 +174,8 @@ class TallyClient:
         port: int,
         xml_content: str,
         timeout: Optional[float] = None,
-        serialize_company: Optional[str] = None
+        serialize_company: Optional[str] = None,
+        clear_cooldown_on_success: bool = False,
     ) -> Tuple[bool, int, str, Optional[str]]:
         c_host, c_port = self.validate_host_and_port(host, port)
         url = f"http://{c_host}:{c_port}/"
@@ -184,7 +185,8 @@ class TallyClient:
         lock = self.get_lock(c_host, c_port, serialize_company)
 
         async def _execute():
-            from shared.tally_lock import get_tally_lock
+            from shared.tally_lock import clear_tally_cooldown, get_tally_lock, record_active_tally_target, record_tally_timeout
+            record_active_tally_target(c_host, c_port)
             max_attempts = 3
             last_error = None
 
@@ -201,6 +203,8 @@ class TallyClient:
                     # Give Tally's single-threaded UI loop brief breathing room between sequential requests
                     await asyncio.sleep(0.03)
                     if response.status_code == 200:
+                        if clear_cooldown_on_success:
+                            clear_tally_cooldown(c_host, c_port)
                         return True, 200, response.text, None
                     return False, response.status_code, response.text, f"HTTP {response.status_code}"
 
@@ -208,6 +212,7 @@ class TallyClient:
                     last_error = f"Unable to connect to Tally Prime at {url}. Ensure Tally Prime is running."
                 except httpx.TimeoutException:
                     last_error = f"Connection timeout ({req_timeout}s) waiting for Tally Prime response at {url}."
+                    record_tally_timeout(c_host, c_port, cooldown_seconds=90.0)
                     # Never retry a slow query on timeout: Tally is still computing it on its UI thread
                     break
                 except Exception as exc:
@@ -225,9 +230,17 @@ class TallyClient:
                 return await _execute()
         return await _execute()
 
-    def send_xml_request(self, host: str, port: int, xml_content: str, timeout: Optional[float] = None) -> Tuple[bool, int, str, Optional[str]]:
-        from shared.tally_lock import get_tally_lock
+    def send_xml_request(
+        self,
+        host: str,
+        port: int,
+        xml_content: str,
+        timeout: Optional[float] = None,
+        clear_cooldown_on_success: bool = False,
+    ) -> Tuple[bool, int, str, Optional[str]]:
+        from shared.tally_lock import clear_tally_cooldown, get_tally_lock, record_active_tally_target, record_tally_timeout
         c_host, c_port = self.validate_host_and_port(host, port)
+        record_active_tally_target(c_host, c_port)
         url = f"http://{c_host}:{c_port}/"
         req_timeout = timeout or self.read_timeout
         timeout_config = httpx.Timeout(req_timeout, connect=self.connect_timeout)
@@ -236,36 +249,39 @@ class TallyClient:
         last_error = None
         result = None
 
-        with get_tally_lock():
-            for attempt in range(1, max_attempts + 1):
-                try:
-                    start_time = time.perf_counter()
+        for attempt in range(1, max_attempts + 1):
+            try:
+                start_time = time.perf_counter()
+                with get_tally_lock():
                     client = self._get_client(timeout_config)
                     response = client.post(url, content=xml_content, headers={"Content-Type": "text/xml"}, timeout=timeout_config)
 
-                    elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
-                    logger.info(f"Tally XML request to {url} succeeded HTTP {response.status_code} ({elapsed_ms}ms)")
+                elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+                logger.info(f"Tally XML request to {url} succeeded HTTP {response.status_code} ({elapsed_ms}ms)")
 
-                    if response.status_code == 200:
-                        result = (True, 200, response.text, None)
-                    else:
-                        result = (False, response.status_code, response.text, f"HTTP {response.status_code}")
-                    break
+                if response.status_code == 200:
+                    if clear_cooldown_on_success:
+                        clear_tally_cooldown(c_host, c_port)
+                    result = (True, 200, response.text, None)
+                else:
+                    result = (False, response.status_code, response.text, f"HTTP {response.status_code}")
+                break
 
-                except httpx.ConnectError:
-                    last_error = f"Unable to connect to Tally Prime at {url}. Ensure Tally Prime is running."
-                except httpx.TimeoutException:
-                    last_error = f"Connection timeout ({req_timeout}s) waiting for Tally Prime response at {url}."
-                    # Never retry a slow query on timeout: Tally is still computing it on its UI thread
-                    break
-                except Exception as exc:
-                    last_error = f"Network error communicating with Tally: {exc}"
+            except httpx.ConnectError:
+                last_error = f"Unable to connect to Tally Prime at {url}. Ensure Tally Prime is running."
+            except httpx.TimeoutException:
+                last_error = f"Connection timeout ({req_timeout}s) waiting for Tally Prime response at {url}."
+                record_tally_timeout(c_host, c_port, cooldown_seconds=90.0)
+                # Never retry a slow query on timeout: Tally is still computing it on its UI thread
+                break
+            except Exception as exc:
+                last_error = f"Network error communicating with Tally: {exc}"
 
-                if attempt < max_attempts:
-                    time.sleep(0.5 * (2 ** (attempt - 1)))
+            if attempt < max_attempts:
+                # Release _TALLY_LOCK before sleeping so other callers are not starved during backoff
+                time.sleep(0.5 * (2 ** (attempt - 1)))
 
         if result is not None:
-            
             time.sleep(0.03)
             return result
 

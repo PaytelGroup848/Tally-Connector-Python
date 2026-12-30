@@ -1,5 +1,5 @@
 import pytest
-from PySide6.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication
 from apps.desktop_app.ui.screens.profile_screen import ProfileScreen
 
 

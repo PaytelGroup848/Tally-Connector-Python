@@ -352,7 +352,7 @@ class CloudSyncSession:
 
         if entity_type == "VOUCHER":
             if self._total_vouchers_batches_sent % 10 == 0:
-                trim_process_memory(empty_working_set=True)
+                trim_process_memory(empty_working_set=False)
             time.sleep(VOUCHER_BATCH_DELAY_SECONDS)
         else:
             time.sleep(0.08)

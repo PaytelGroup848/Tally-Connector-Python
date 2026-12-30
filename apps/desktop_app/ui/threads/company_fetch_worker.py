@@ -2,7 +2,7 @@
 import logging
 import xml.etree.ElementTree as ET
 from typing import Optional, List, Dict, Any, Tuple
-from PySide6.QtCore import QObject, Signal
+from PyQt5.QtCore import QObject, pyqtSignal as Signal
 
 logger = logging.getLogger("app.desktop.company_fetch_worker")
 

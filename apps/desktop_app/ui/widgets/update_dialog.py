@@ -8,13 +8,13 @@ version comparison, download progress, and 1-click update installation.
 
 import os
 from typing import Dict, Any, Optional
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QProgressBar, QFrame, QTextEdit, QApplication
 )
-from PySide6.QtCore import Qt, QThread, Signal, QUrl, QTimer
-from PySide6.QtGui import QDesktopServices, QColor
-from PySide6.QtWidgets import QGraphicsDropShadowEffect
+from PyQt5.QtCore import Qt, QThread, pyqtSignal as Signal, QUrl, QTimer
+from PyQt5.QtGui import QDesktopServices, QColor
+from PyQt5.QtWidgets import QGraphicsDropShadowEffect
 
 from shared.updater import updater_service
 from shared.logging_config import get_logger
@@ -124,7 +124,7 @@ class UpdateAvailableDialog(QDialog):
 
         # Version Pill Box
         curr_ver = self.update_info.get("current_version", "1.0.0")
-        latest_ver = self.update_info.get("latest_version", "1.0.8")
+        latest_ver = self.update_info.get("latest_version", "1.0.9")
 
         ver_box = QFrame()
         ver_box.setStyleSheet("""

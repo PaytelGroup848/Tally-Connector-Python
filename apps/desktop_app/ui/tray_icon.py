@@ -1,9 +1,9 @@
 
 
 from pathlib import Path
-from PySide6.QtWidgets import QSystemTrayIcon, QMenu, QStyle, QApplication, QMessageBox
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QIcon
+from PyQt5.QtWidgets import QSystemTrayIcon, QMenu, QStyle, QApplication, QMessageBox
+from PyQt5.QtCore import pyqtSignal as Signal
+from PyQt5.QtGui import QIcon
 from shared.logging_config import get_logger
 
 logger = get_logger("app.ui.tray")

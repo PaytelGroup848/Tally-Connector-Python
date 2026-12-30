@@ -7,7 +7,7 @@ import os
 import platform
 from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
-from PySide6.QtCore import QThread, Signal
+from PyQt5.QtCore import QThread, pyqtSignal as Signal
 from shared.auth.cloud_auth_service import cloud_auth_service
 from shared.logging_config import get_logger
 from shared.repositories.activity_history_repository import activity_history_repo
@@ -258,7 +258,11 @@ class RemoteCommandWorker(QThread):
                             active_comp_found = False
                             try:
                                 from shared.connection_config import test_tally_port
-                                _, open_names, _ = test_tally_port(active_host, active_port)
+                                from shared.tally_lock import is_tally_in_cooldown
+                                if not is_tally_in_cooldown(active_host, active_port):
+                                    _, open_names, _ = test_tally_port(active_host, active_port)
+                                else:
+                                    open_names = []
                                 if open_names:
                                     open_lower = {str(o).strip().lower() for o in open_names if o}
                                     for tc_item in tenant_companies:
@@ -496,9 +500,26 @@ class RemoteCommandWorker(QThread):
                             amt = round(cred_sum, 2)
 
                 from shared.connection_config import resolve_active_tally_port
+                from shared.tally_lock import is_tally_in_cooldown
                 cmd_host = payload.get("host") or payload.get("tally_host") or cmd.get("host") or cmd.get("tally_host")
                 cmd_port = payload.get("port") or payload.get("tally_port") or cmd.get("port") or cmd.get("tally_port")
                 active_host, active_port = resolve_active_tally_port(preferred_port=cmd_port, preferred_host=cmd_host)
+
+                if cmd_type != "DELETE_VOUCHER" and is_tally_in_cooldown(active_host, active_port):
+                    q_payload = dict(payload or {})
+                    if resolved_company and not q_payload.get("company_name"):
+                        q_payload["company_name"] = resolved_company
+                    self._enqueue_command_for_tally(
+                        cmd_id=cmd_id,
+                        cmd_type=cmd_type,
+                        payload=q_payload,
+                        target_company=resolved_company,
+                        curr_email=curr_email,
+                        curr_org=curr_org,
+                        reason=f"Tally Prime ({active_host}:{active_port}) is cooling down after a timeout; queued for safe retry.",
+                        label=str(q_payload.get("name") or q_payload.get("itemName") or q_payload.get("voucherNumber") or cmd_type),
+                    )
+                    continue
 
                 if cmd_type in (
                     "CREATE_VOUCHER",
@@ -849,7 +870,13 @@ class RemoteCommandWorker(QThread):
             return
 
         from shared.connection_config import resolve_active_tally_port
+        from shared.tally_lock import is_tally_in_cooldown
         drain_host, drain_port = resolve_active_tally_port()
+        if is_tally_in_cooldown(drain_host, drain_port):
+            logger.info(
+                f"Skipping queued command drain on {drain_host}:{drain_port}: Tally is in post-timeout cooldown."
+            )
+            return
 
         try:
             is_online, _, open_companies = run_async_tally_task(

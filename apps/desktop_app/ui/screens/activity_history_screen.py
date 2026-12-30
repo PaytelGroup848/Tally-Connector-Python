@@ -2,12 +2,12 @@ import logging
 import threading
 from datetime import datetime
 from typing import Dict, Any, List
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton,
     QScrollArea, QGraphicsDropShadowEffect
 )
-from PySide6.QtCore import Signal, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor
+from PyQt5.QtCore import pyqtSignal as Signal, Qt, QTimer
+from PyQt5.QtGui import QColor, QCursor
 from apps.desktop_app.ui.widgets.lk_header import CtrlBooksHeader
 from apps.desktop_app.ui.widgets.lk_footer import CtrlBooksFooter
 from shared.repositories.activity_history_repository import activity_history_repo
@@ -73,8 +73,8 @@ class ActivityHistoryScreen(QWidget):
         """)
         self.central_card.setObjectName("CentralCard")
 
-        from PySide6.QtWidgets import QGraphicsDropShadowEffect
-        from PySide6.QtGui import QColor
+        from PyQt5.QtWidgets import QGraphicsDropShadowEffect
+        from PyQt5.QtGui import QColor
         shadow = QGraphicsDropShadowEffect(self.central_card)
         shadow.setBlurRadius(16)
         shadow.setColor(QColor(15, 23, 42, 12))

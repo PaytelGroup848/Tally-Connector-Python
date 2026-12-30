@@ -9,8 +9,8 @@ Clean status bar header:
   with hidden default menu-indicator arrow.
 """
 
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QMenu
-from PySide6.QtCore import Signal, Qt
+from PyQt5.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QMenu
+from PyQt5.QtCore import pyqtSignal as Signal, Qt
 
 class CtrlBooksHeader(QWidget):
     back_clicked = Signal()
@@ -68,7 +68,7 @@ class CtrlBooksHeader(QWidget):
             layout.addWidget(self.back_btn)
             layout.addStretch()
         else:
-            from PySide6.QtGui import QPixmap
+            from PyQt5.QtGui import QPixmap
             from apps.desktop_app.ui.asset_helper import get_asset_path
             self.logo_lbl = QLabel()
             self.logo_lbl.setStyleSheet("background: transparent; border: none;")

@@ -108,7 +108,7 @@ class TestOTAUpdater(unittest.TestCase):
 
     def test_update_dialog_serial_one_by_one_percentage(self):
         import sys
-        from PySide6.QtWidgets import QApplication
+        from PyQt5.QtWidgets import QApplication
         from apps.desktop_app.ui.widgets.update_dialog import UpdateAvailableDialog
 
         app = QApplication.instance() or QApplication(sys.argv)

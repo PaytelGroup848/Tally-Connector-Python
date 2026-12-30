@@ -3,10 +3,10 @@
 import os
 import socket
 import subprocess
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QScrollArea, QLineEdit
 )
-from PySide6.QtCore import Signal, Qt, QThread
+from PyQt5.QtCore import pyqtSignal as Signal, Qt, QThread
 from apps.desktop_app.ui.widgets.lk_header import CtrlBooksHeader
 from apps.desktop_app.ui.widgets.lk_footer import CtrlBooksFooter
 from apps.backend.adapters.tally.request_builder import build_company_list_xml
@@ -74,8 +74,8 @@ class ConnectionProbeScreen(QWidget):
         """)
         self.central_card.setObjectName("CentralCard")
 
-        from PySide6.QtWidgets import QGraphicsDropShadowEffect
-        from PySide6.QtGui import QColor
+        from PyQt5.QtWidgets import QGraphicsDropShadowEffect
+        from PyQt5.QtGui import QColor
         shadow = QGraphicsDropShadowEffect(self.central_card)
         shadow.setBlurRadius(16)
         shadow.setColor(QColor(15, 23, 42, 14))

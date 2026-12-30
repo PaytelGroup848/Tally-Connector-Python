@@ -18,11 +18,11 @@ datas = []
 if os.path.exists(assets_dir):
     datas.append((assets_dir, os.path.join('apps', 'desktop_app', 'assets')))
 
-# Bundle MSVC++ runtime DLLs alongside python3.dll in _internal root so clean Windows Server machines do not fail loading Qt/shiboken
+# Bundle MSVC++ runtime DLLs alongside python3.dll in _internal root so clean Windows Server machines do not fail loading PyQt5/Qt5
 binaries = []
 try:
-    import PySide6 as _pyside6_pkg
-    _pyside6_dir = os.path.dirname(_pyside6_pkg.__file__)
+    import PyQt5 as _pyqt5_pkg
+    _qt5_bin_dir = os.path.join(os.path.dirname(_pyqt5_pkg.__file__), 'Qt5', 'bin')
     for _crt_dll in (
         'msvcp140.dll',
         'msvcp140_1.dll',
@@ -32,7 +32,7 @@ try:
         'vcruntime140.dll',
         'vcruntime140_1.dll',
     ):
-        _crt_path = os.path.join(_pyside6_dir, _crt_dll)
+        _crt_path = os.path.join(_qt5_bin_dir, _crt_dll)
         if os.path.exists(_crt_path):
             binaries.append((_crt_path, '.'))
 except Exception:
@@ -52,12 +52,13 @@ a = Analysis(
         'httpx',
         'certifi',
         'psutil',
-        'PySide6',
-        'PySide6.QtCore',
-        'PySide6.QtGui',
-        'PySide6.QtWidgets',
-        'PySide6.QtNetwork',
-        'PySide6.QtSvg',
+        'PyQt5',
+        'PyQt5.sip',
+        'PyQt5.QtCore',
+        'PyQt5.QtGui',
+        'PyQt5.QtWidgets',
+        'PyQt5.QtNetwork',
+        'PyQt5.QtSvg',
         'shared',
         'shared.config',
         'shared.constants',
@@ -185,16 +186,17 @@ a = Analysis(
         'shared.health',
         'shared.lifecycle',
         'shared.middleware',
-        'PySide6.QtWebEngineCore',
-        'PySide6.QtWebEngineWidgets',
-        'PySide6.QtWebEngineQuick',
-        'PySide6.QtQml',
-        'PySide6.QtQuick',
-        'PySide6.QtQuickControls2',
-        'PySide6.QtQuickWidgets',
-        'PySide6.Qt3DCore',
-        'PySide6.QtPdf',
-        'PySide6.QtVirtualKeyboard',
+        'PySide6',
+        'shiboken6',
+        'PyQt5.QtWebEngineCore',
+        'PyQt5.QtWebEngineWidgets',
+        'PyQt5.QtWebEngine',
+        'PyQt5.QtQml',
+        'PyQt5.QtQuick',
+        'PyQt5.QtQuick3D',
+        'PyQt5.QtQuickWidgets',
+        'PyQt5.Qt3DCore',
+        'PyQt5.QtPdf',
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -206,12 +208,12 @@ a = Analysis(
 _UNUSED_QT_BINS = (
     '_cbson',
     'cbson',
-    'qt6quick',
-    'qt6qml',
-    'qt6pdf',
-    'qt6virtualkeyboard',
-    'qt6webengine',
-    'qt63d',
+    'qt5quick',
+    'qt5qml',
+    'qt5pdf',
+    'qt5webengine',
+    'qt53d',
+    'qt6',
 )
 a.binaries = [
     x for x in a.binaries
@@ -219,7 +221,10 @@ a.binaries = [
 ]
 a.datas = [
     x for x in a.datas
-    if not any(sub in x[0].lower() for sub in ('pyside6\\qml', 'pyside6/qml', 'qtwebengine'))
+    if not any(
+        sub in x[0].lower()
+        for sub in ('pyqt5\\qt5\\qml', 'pyqt5/qt5/qml', 'pyside6\\qml', 'pyside6/qml', 'qtwebengine')
+    )
 ]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)

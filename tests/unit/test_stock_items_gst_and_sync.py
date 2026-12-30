@@ -64,6 +64,47 @@ class TestStockItemsGstAndSync(unittest.TestCase):
         self.assertEqual(item["batch"], "Batch-01")
         self.assertEqual(item["quantity"], 20.0)
         self.assertEqual(item["rate"], 7.0)
+        self.assertEqual(item["value"], 140.0)
+        self.assertEqual(item["closingValue"], 140.0)
+        self.assertEqual(item["openingValue"], 140.0)
+
+    def test_stock_item_value_sign_normalization(self):
+        """Tests that Tally StockItem debit (-) values become positive, credit (+) negative stock becomes negative, and zero stays 0.0."""
+        xml_content = """<ENVELOPE>
+            <BODY>
+                <DATA>
+                    <COLLECTION>
+                        <STOCKITEM NAME="10MM Ars(Steel)">
+                            <GUID>guid-pos</GUID>
+                            <BASEUNITS>Kgs</BASEUNITS>
+                            <CLOSINGBALANCE>580 Kgs</CLOSINGBALANCE>
+                            <CLOSINGRATE>555.99/Kgs</CLOSINGRATE>
+                            <CLOSINGVALUE>-322471.31</CLOSINGVALUE>
+                            <OPENINGBALANCE>100 Kgs</OPENINGBALANCE>
+                            <OPENINGRATE>500.00/Kgs</OPENINGRATE>
+                            <OPENINGVALUE>-50000.00</OPENINGVALUE>
+                        </STOCKITEM>
+                        <STOCKITEM NAME="Negative Stock Item">
+                            <GUID>guid-neg</GUID>
+                            <BASEUNITS>Pcs</BASEUNITS>
+                            <CLOSINGBALANCE>-5 Pcs</CLOSINGBALANCE>
+                            <CLOSINGRATE>100.00/Pcs</CLOSINGRATE>
+                            <CLOSINGVALUE>500.00</CLOSINGVALUE>
+                            <OPENINGVALUE>0</OPENINGVALUE>
+                        </STOCKITEM>
+                    </COLLECTION>
+                </DATA>
+            </BODY>
+        </ENVELOPE>"""
+
+        items = parse_metadata_response(xml_content, tag_name="StockItem")
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["value"], 322471.31)
+        self.assertEqual(items[0]["closingValue"], 322471.31)
+        self.assertEqual(items[0]["openingValue"], 50000.0)
+        self.assertEqual(items[1]["value"], -500.0)
+        self.assertEqual(items[1]["closingValue"], -500.0)
+        self.assertEqual(items[1]["openingValue"], 0.0)
 
     def test_cloud_sync_client_stock_payload(self):
         """Tests that CloudSyncClient formats STOCK items with parent, group, category, balances and gstRate."""

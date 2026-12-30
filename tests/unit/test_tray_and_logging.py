@@ -6,7 +6,7 @@ import sys
 import logging
 import unittest
 from unittest.mock import MagicMock
-from PySide6.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication
 
 from apps.desktop_app.ui.widgets.live_log_viewer import QtLogEmitter, QtLogHandler
 from apps.desktop_app.ui.tray_icon import ConnectorSystemTray

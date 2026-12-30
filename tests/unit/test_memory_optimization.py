@@ -7,8 +7,8 @@ import sys
 def test_desktop_startup_skips_heavy_backend_packages():
     code = """
 import sys
-import PySide6.QtWidgets
-app = PySide6.QtWidgets.QApplication([])
+import PyQt5.QtWidgets
+app = PyQt5.QtWidgets.QApplication([])
 from shared.auth.cloud_auth_service import cloud_auth_service
 cloud_auth_service.load_session = lambda *a, **k: None
 cloud_auth_service.access_token = None

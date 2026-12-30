@@ -4,8 +4,8 @@ CtrlBooks - Reusable Confirmation Modal Dialog
 Displays clean confirmation modal for destructive or major actions.
 """
 
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
-from PySide6.QtCore import Qt
+from PyQt5.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+from PyQt5.QtCore import Qt
 from apps.desktop_app.styles.colors import Colors
 
 class ConfirmDialog(QDialog):

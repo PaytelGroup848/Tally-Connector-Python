@@ -1304,9 +1304,12 @@ def parse_metadata_response(xml_text: str, tag_name: str) -> list[dict[str, Any]
             c_qty = clean_numeric(c_bal_raw)
             op_qty = clean_numeric(op_bal_raw)
             c_rate = clean_numeric(c_rate_raw)
-            c_val = clean_numeric(c_val_raw)
+            # Tally XML exports Stock Asset debit values as negative (-); invert sign to match CtrlBooks Asset convention.
+            raw_c_val = clean_numeric(c_val_raw.replace(",", ""))
+            c_val = 0.0 if raw_c_val == 0.0 else round(-raw_c_val, 2)
             op_rate = clean_numeric(op_rate_raw)
-            op_val = clean_numeric(op_val_raw)
+            raw_op_val = clean_numeric(op_val_raw.replace(",", ""))
+            op_val = 0.0 if raw_op_val == 0.0 else round(-raw_op_val, 2)
             if c_val == 0.0 and c_qty != 0.0 and c_rate != 0.0:
                 c_val = round(c_qty * c_rate, 2)
             if op_val == 0.0 and op_qty != 0.0 and op_rate != 0.0:

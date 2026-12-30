@@ -131,7 +131,7 @@ def test_04_dedicated_heartbeat_thread_runs_independently_and_stops_fast():
 
 
 def test_05_dashboard_restarts_workers_after_logout_cleanup():
-    from PySide6.QtWidgets import QApplication
+    from PyQt5.QtWidgets import QApplication
     from apps.desktop_app.ui.screens.connected_dashboard_screen import ConnectedDashboardScreen
 
     _ = QApplication.instance() or QApplication([])

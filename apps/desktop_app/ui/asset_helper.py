@@ -47,8 +47,8 @@ def create_more_dots_icon(color_hex: str = "#0F172A", size: int = 24):
     Programmatically creates a crisp, bold, anti-aliased 3-dots icon (vertical ellipsis)
     that looks razor-sharp and clearly visible on any Windows screen or resolution.
     """
-    from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QBrush
-    from PySide6.QtCore import Qt, QPointF
+    from PyQt5.QtGui import QIcon, QPixmap, QPainter, QColor, QBrush
+    from PyQt5.QtCore import Qt, QPointF
 
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
@@ -77,8 +77,8 @@ def get_tally_prime_pixmap(width: int = 28, height: int = 28):
     Returns a cached, high-definition QPixmap of the official TallyPrime icon,
     scaled smoothly with Qt.TransformationMode.SmoothTransformation.
     """
-    from PySide6.QtGui import QPixmap
-    from PySide6.QtCore import Qt
+    from PyQt5.QtGui import QPixmap
+    from PyQt5.QtCore import Qt
 
     key = (width, height)
     if key in _TALLY_PIXMAP_CACHE:
@@ -106,8 +106,8 @@ def create_tally_logo_label(width: int = 28, height: int = 28):
     """
     Creates a QLabel displaying the crisp, HD official TallyPrime icon.
     """
-    from PySide6.QtWidgets import QLabel
-    from PySide6.QtCore import Qt
+    from PyQt5.QtWidgets import QLabel
+    from PyQt5.QtCore import Qt
 
     lbl = QLabel()
     lbl.setFixedSize(width, height)

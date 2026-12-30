@@ -5,11 +5,11 @@ Displayed when an account has no active plan or subscription (`plan` or `subscri
 Directs the user to https://ctrlbooks.com/ to purchase/activate a plan.
 """
 
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame
 )
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtGui import QDesktopServices
 
 
 PLAN_PURCHASE_URL = "https://ctrlbooks.com/"

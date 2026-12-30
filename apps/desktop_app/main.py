@@ -2,7 +2,7 @@
 CtrlBooks - Desktop Application Main Launcher
 --------------------------------------------------------
 Main executable entry point for ctrlbooks.exe
-Initializes the PySide6 QApplication, application icon, and ConnectorMainWindow shell.
+Initializes the PyQt5 QApplication, application icon, and ConnectorMainWindow shell.
 """
 
 import os
@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 def _configure_frozen_dll_search_paths() -> None:
-    """Ensure PySide6, shiboken6, and bundled MSVC runtime folders are searchable on Windows."""
+    """Ensure PyQt5, Qt5/bin, and bundled MSVC runtime folders are searchable on Windows."""
     if not getattr(sys, "frozen", False) or sys.platform != "win32":
         return
 
@@ -20,15 +20,15 @@ def _configure_frozen_dll_search_paths() -> None:
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         base = Path(meipass)
-        candidate_dirs.extend([base, base / "PySide6", base / "shiboken6"])
+        candidate_dirs.extend([base, base / "PyQt5", base / "PyQt5" / "Qt5" / "bin"])
 
     exe_dir = Path(sys.executable).resolve().parent
     internal_dir = exe_dir / "_internal"
     candidate_dirs.extend([
         exe_dir,
         internal_dir,
-        internal_dir / "PySide6",
-        internal_dir / "shiboken6",
+        internal_dir / "PyQt5",
+        internal_dir / "PyQt5" / "Qt5" / "bin",
     ])
 
     seen = set()
@@ -51,9 +51,9 @@ def _configure_frozen_dll_search_paths() -> None:
 
 _configure_frozen_dll_search_paths()
 
-from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon
+from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QIcon
 
 ROOT = Path(__file__).resolve().parents[1]
 if not (ROOT / "shared").exists():
@@ -82,7 +82,7 @@ def main():
     app.setStyle("Fusion")
 
     # Enforce clean palette and base styling so Windows Dark Mode cannot invert/break colors
-    from PySide6.QtGui import QPalette, QColor
+    from PyQt5.QtGui import QPalette, QColor
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor("#F1F5F9"))
     palette.setColor(QPalette.ColorRole.WindowText, QColor("#0F172A"))

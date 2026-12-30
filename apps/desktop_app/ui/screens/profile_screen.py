@@ -1,8 +1,8 @@
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QScrollArea, QGraphicsDropShadowEffect
 )
-from PySide6.QtCore import Signal, Qt
-from PySide6.QtGui import QColor
+from PyQt5.QtCore import pyqtSignal as Signal, Qt
+from PyQt5.QtGui import QColor
 from datetime import datetime
 from typing import List, Optional
 

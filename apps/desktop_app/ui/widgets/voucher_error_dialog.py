@@ -2,11 +2,11 @@
 
 
 from typing import Dict, Any, Optional
-from PySide6.QtWidgets import (
+from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QWidget
 )
-from PySide6.QtCore import Qt
+from PyQt5.QtCore import Qt
 
 class VoucherErrorDialog(QDialog):
     """

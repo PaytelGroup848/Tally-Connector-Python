@@ -1,5 +1,6 @@
 
 import os
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
@@ -76,7 +77,8 @@ class Settings:
             env_path = Path(__file__).resolve().parents[1] / ".env"
         load_env_file(env_path)
 
-        app_env_str = os.getenv("APP_ENVIRONMENT", Environment.DEVELOPMENT.value).lower()
+        default_env = Environment.PRODUCTION.value if getattr(sys, "frozen", False) else Environment.DEVELOPMENT.value
+        app_env_str = os.getenv("APP_ENVIRONMENT", default_env).lower()
         try:
             env_mode = Environment(app_env_str)
         except ValueError:

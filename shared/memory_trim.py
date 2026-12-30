@@ -5,7 +5,7 @@ import sys
 
 
 def trim_process_memory(empty_working_set: bool = True) -> None:
-    """Runs Python GC and politely asks Windows to trim unused working-set pages."""
+    """Runs Python GC and politely asks Windows to trim unused working-set pages on higher-RAM systems."""
     try:
         gc.collect()
     except Exception:
@@ -13,6 +13,13 @@ def trim_process_memory(empty_working_set: bool = True) -> None:
 
     if not empty_working_set or sys.platform != "win32":
         return
+
+    try:
+        from shared.connection_config import is_low_ram_system
+        if is_low_ram_system():
+            return
+    except Exception:
+        pass
 
     try:
         import ctypes
